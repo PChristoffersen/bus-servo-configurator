@@ -1,0 +1,17 @@
+idf_component_register(
+    SRCS 
+        "board.cpp"
+        "console.cpp"
+        "main.cpp"
+        "wifi.cpp"
+    PRIV_REQUIRES
+        console
+        esp_event
+        mdns
+        esp_netif
+        esp_wifi
+        spi_flash
+        nvs_flash
+    INCLUDE_DIRS 
+        ""
+)

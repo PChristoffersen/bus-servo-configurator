@@ -1,0 +1,22 @@
+{
+	"name": "ESP-IDF QEMU",
+	"build": {
+		"dockerfile": "Dockerfile",
+		"args": {
+      		"DOCKER_TAG": "v6.1.1"
+    	}
+	},
+	"customizations": {
+		"vscode": {
+			"settings": {
+				"terminal.integrated.defaultProfile.linux": "bash"
+			},
+			"extensions": [
+				"espressif.esp-idf-extension",
+				"espressif.esp-idf-web",
+				"ms-vscode.cpptools-extension-pack"
+			]
+		}
+	},
+	"runArgs": ["--privileged"]
+}

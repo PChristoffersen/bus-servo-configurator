@@ -1,0 +1,37 @@
+menu "Console"
+
+    config CONSOLE_DEBUG_COMMANDS
+        bool "Enable console debug commands"
+        default y
+        select FREERTOS_GENERATE_RUN_TIME_STATS
+        select FREERTOS_VTASKLIST_INCLUDE_COREID if !FREERTOS_SMP
+        help
+            Enable the heap, tasks, and nvs_list diagnostic commands.
+            This also enables FreeRTOS run time statistics for the tasks command.
+            NVS values may contain sensitive information.
+
+endmenu
+
+menu "Wi-Fi"
+
+    config WIFI_AP_DEFAULT_SSID
+        string "Default AP SSID"
+        default "FTServo"
+        help
+            SSID used for the access point when ap.ssid is not stored in NVS.
+
+    config WIFI_AP_DEFAULT_PASSWORD
+        string "Default AP password"
+        default "12345678"
+        help
+            Password used for the access point when ap.password is not stored
+            in NVS. Use a stronger value for deployed devices.
+
+    config WIFI_MDNS_DEFAULT_HOSTNAME
+        string "Default mDNS hostname"
+        default "ftservo-tester"
+        help
+            Hostname announced by mDNS when mdns.hostname is not stored in NVS.
+            Enter a single DNS label without the .local suffix.
+
+endmenu

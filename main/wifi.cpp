@@ -1,0 +1,495 @@
+#include "wifi.h"
+
+#include <cstring>
+
+#include <sdkconfig.h>
+#include <esp_check.h>
+#include <esp_console.h>
+#include <esp_event.h>
+#include <esp_log.h>
+#include <esp_netif.h>
+#include <esp_wifi.h>
+#include <mdns.h>
+#include <nvs.h>
+
+namespace wifi {
+
+static constexpr char TAG[] = "wifi";
+static constexpr char NVS_NAMESPACE[] = "wifi";
+static constexpr char AP_SUBNET_KEY[] = "ap.subnet";
+static constexpr char MDNS_HOSTNAME_KEY[] = "mdns.hostname";
+
+ /* --------------------------------------------------------------------------------
+ * Private
+ * -------------------------------------------------------------------------------- */
+
+static void event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data)
+{
+    if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
+        ESP_LOGW(TAG, "Disconnected from access point; reconnecting");
+        esp_err_t err = esp_wifi_connect();
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Reconnect failed: %s", esp_err_to_name(err));
+        }
+    } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
+        const auto *event = static_cast<const ip_event_got_ip_t *>(event_data);
+        ESP_LOGI(TAG, "Station got IP: " IPSTR, IP2STR(&event->ip_info.ip));
+    }
+}
+
+static void ap_start_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data)
+{
+    auto *ap_netif = static_cast<esp_netif_t *>(arg);
+    esp_err_t err = esp_netif_dhcps_start(ap_netif);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to start AP DHCP server: %s", esp_err_to_name(err));
+    }
+}
+
+static esp_err_t read_setting(nvs_handle_t handle, const char *key, char *value, size_t size)
+{
+    size_t length = size;
+    return nvs_get_str(handle, key, value, &length);
+}
+
+static bool is_valid_mdns_hostname(const char *hostname)
+{
+    const size_t length = strlen(hostname);
+    if (length == 0 || length > 63 || hostname[0] == '-' || hostname[length - 1] == '-') {
+        return false;
+    }
+
+    for (size_t i = 0; i < length; ++i) {
+        const char character = hostname[i];
+        if (!((character >= 'a' && character <= 'z') ||
+              (character >= 'A' && character <= 'Z') ||
+              (character >= '0' && character <= '9') ||
+              character == '-')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static esp_err_t parse_ap_subnet(const char *cidr, esp_netif_ip_info_t *ip_info)
+{
+    const char *slash = strchr(cidr, '/');
+    if (!slash || strchr(slash + 1, '/') || slash == cidr) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    const size_t address_length = slash - cidr;
+    if (address_length >= 16 || slash[1] == '\0') {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    char address[16] = {};
+    memcpy(address, cidr, address_length);
+    uint32_t prefix = 0;
+    for (const char *digit = slash + 1; *digit; ++digit) {
+        if (*digit < '0' || *digit > '9') {
+            return ESP_ERR_INVALID_ARG;
+        }
+        prefix = prefix * 10 + (*digit - '0');
+        if (prefix > 30) {
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
+    if (prefix == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    esp_ip4_addr_t network_addr = {};
+    if (esp_netif_str_to_ip4(address, &network_addr) != ESP_OK) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    const uint32_t mask = UINT32_MAX << (32 - prefix);
+    const uint32_t network = esp_netif_htonl(network_addr.addr);
+    if ((network & ~mask) != 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    ip_info->ip.addr = esp_netif_htonl(network + 1);
+    ip_info->gw = ip_info->ip;
+    ip_info->netmask.addr = esp_netif_htonl(mask);
+    return ESP_OK;
+}
+
+static esp_err_t save_setting(const char *key, const char *value)
+{
+    nvs_handle_t nvs = 0;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        err = nvs_set_str(nvs, key, value);
+    }
+    if (err == ESP_OK) {
+        err = nvs_commit(nvs);
+    }
+    if (nvs) {
+        nvs_close(nvs);
+    }
+    return err;
+}
+
+static esp_err_t init_mdns(const char *hostname)
+{
+    ESP_RETURN_ON_ERROR(mdns_init(), TAG, "mDNS initialization failed");
+    ESP_RETURN_ON_ERROR(mdns_hostname_set(hostname), TAG, "mDNS hostname setup failed");
+    ESP_RETURN_ON_ERROR(mdns_instance_name_set("FTServo Tester"), TAG, "mDNS instance name setup failed");
+    ESP_LOGI(TAG, "mDNS hostname: %s.local", hostname);
+    return ESP_OK;
+}
+
+static void report_wifi_setting_saved(void)
+{
+    printf("Wi-Fi setting saved; restart the device to apply it\n");
+}
+
+static esp_err_t init_wifi(void)
+{
+    nvs_handle_t nvs = 0;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs);
+    const bool nvs_available = err == ESP_OK;
+    if (!nvs_available && err != ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGE(TAG, "Cannot open Wi-Fi settings in NVS: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    char mode[sizeof("sta")] = "ap";
+    char ssid[33] = {};
+    char password[65] = {};
+    char ap_subnet[20] = {};
+    char mdns_hostname[64] = {};
+    const size_t default_hostname_length = strlen(CONFIG_WIFI_MDNS_DEFAULT_HOSTNAME);
+    if (default_hostname_length >= sizeof(mdns_hostname)) {
+        if (nvs_available) {
+            nvs_close(nvs);
+        }
+        ESP_LOGE(TAG, "Default mDNS hostname must be at most 63 characters");
+        return ESP_ERR_INVALID_SIZE;
+    }
+    memcpy(mdns_hostname, CONFIG_WIFI_MDNS_DEFAULT_HOSTNAME, default_hostname_length + 1);
+    if (!is_valid_mdns_hostname(mdns_hostname)) {
+        if (nvs_available) {
+            nvs_close(nvs);
+        }
+        ESP_LOGE(TAG, "Default mDNS hostname is not a valid DNS label");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if (nvs_available) {
+        err = read_setting(nvs, "mode", mode, sizeof(mode));
+        if (err == ESP_ERR_NVS_NOT_FOUND) {
+            err = ESP_OK;
+        }
+        if (err == ESP_OK) {
+            err = read_setting(nvs, MDNS_HOSTNAME_KEY, mdns_hostname, sizeof(mdns_hostname));
+            if (err == ESP_ERR_NVS_NOT_FOUND) {
+                err = ESP_OK;
+            } else if (err == ESP_OK && mdns_hostname[0] == '\0') {
+                memcpy(mdns_hostname, CONFIG_WIFI_MDNS_DEFAULT_HOSTNAME, default_hostname_length + 1);
+            }
+        }
+    } else {
+        err = ESP_OK;
+    }
+
+    const bool station_mode = strcmp(mode, "sta") == 0;
+    const bool access_point_mode = strcmp(mode, "ap") == 0;
+    if (err == ESP_OK) {
+        if (station_mode) {
+            err = read_setting(nvs, "sta.ssid", ssid, sizeof(ssid));
+            if (err == ESP_OK) {
+                err = read_setting(nvs, "sta.password", password, sizeof(password));
+            }
+        } else if (access_point_mode) {
+            if (nvs_available) {
+                err = read_setting(nvs, "ap.ssid", ssid, sizeof(ssid));
+            }
+            if (!nvs_available || err == ESP_ERR_NVS_NOT_FOUND) {
+                if (strlen(CONFIG_WIFI_AP_DEFAULT_SSID) >= sizeof(ssid)) {
+                    err = ESP_ERR_INVALID_SIZE;
+                } else {
+                    memcpy(ssid, CONFIG_WIFI_AP_DEFAULT_SSID, strlen(CONFIG_WIFI_AP_DEFAULT_SSID) + 1);
+                    err = ESP_OK;
+                }
+            }
+            if (err == ESP_OK) {
+                if (nvs_available) {
+                    err = read_setting(nvs, "ap.password", password, sizeof(password));
+                }
+                if (!nvs_available || err == ESP_ERR_NVS_NOT_FOUND) {
+                    if (strlen(CONFIG_WIFI_AP_DEFAULT_PASSWORD) >= sizeof(password)) {
+                        err = ESP_ERR_INVALID_SIZE;
+                    } else {
+                        memcpy(password, CONFIG_WIFI_AP_DEFAULT_PASSWORD, strlen(CONFIG_WIFI_AP_DEFAULT_PASSWORD) + 1);
+                        err = ESP_OK;
+                    }
+                }
+            }
+        }
+        if (err == ESP_OK && access_point_mode && nvs_available) {
+            err = read_setting(nvs, AP_SUBNET_KEY, ap_subnet, sizeof(ap_subnet));
+            if (err == ESP_ERR_NVS_NOT_FOUND) {
+                err = ESP_OK;
+            }
+        }
+    }
+    if (nvs_available) {
+        nvs_close(nvs);
+    }
+    if (err != ESP_OK) {
+        if (err != ESP_ERR_NVS_NOT_FOUND) {
+            ESP_LOGE(TAG, "Cannot read Wi-Fi or mDNS settings from NVS: %s", esp_err_to_name(err));
+        }
+        return err;
+    }
+
+    if (!is_valid_mdns_hostname(mdns_hostname)) {
+        ESP_LOGE(TAG, "NVS setting wifi/%s is not a valid DNS label", MDNS_HOSTNAME_KEY);
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!station_mode && !access_point_mode) {
+        ESP_LOGE(TAG, "Invalid NVS setting wifi/mode='%s'; expected 'sta' or 'ap'", mode);
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (ssid[0] == '\0') {
+        ESP_LOGE(TAG, "NVS setting wifi/ssid must not be empty");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (access_point_mode && (strlen(password) < 8 || strlen(password) > 63)) {
+        ESP_LOGE(TAG, "AP password must be 8 to 63 characters");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    esp_netif_ip_info_t ap_ip_info = {};
+    if (access_point_mode && ap_subnet[0] != '\0') {
+        ESP_RETURN_ON_ERROR(parse_ap_subnet(ap_subnet, &ap_ip_info), TAG, "Invalid AP subnet in NVS");
+    }
+
+    ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "Network interface init failed");
+    ESP_RETURN_ON_ERROR(esp_event_loop_create_default(), TAG, "Default event loop creation failed");
+
+    esp_netif_t *ap_netif = nullptr;
+    if (station_mode) {
+        esp_netif_create_default_wifi_sta();
+    } else {
+        ap_netif = esp_netif_create_default_wifi_ap();
+        if (ap_subnet[0] != '\0') {
+            ESP_RETURN_ON_ERROR(esp_netif_dhcps_stop(ap_netif), TAG, "Failed to stop AP DHCP server");
+            ESP_RETURN_ON_ERROR(esp_netif_set_ip_info(ap_netif, &ap_ip_info), TAG, "Failed to set AP IP configuration");
+            ESP_RETURN_ON_ERROR(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_AP_START, ap_start_handler, ap_netif),
+                                TAG, "AP DHCP start handler registration failed");
+        }
+    }
+
+    wifi_init_config_t init_config = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_RETURN_ON_ERROR(esp_wifi_init(&init_config), TAG, "Wi-Fi driver init failed");
+    ESP_RETURN_ON_ERROR(esp_wifi_set_storage(WIFI_STORAGE_RAM), TAG, "Wi-Fi storage setup failed");
+    ESP_RETURN_ON_ERROR(init_mdns(mdns_hostname), TAG, "mDNS initialization failed");
+
+    wifi_config_t config = {};
+    if (station_mode) {
+        ESP_RETURN_ON_ERROR(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, event_handler, nullptr),
+                            TAG, "Wi-Fi disconnect handler registration failed");
+        ESP_RETURN_ON_ERROR(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, event_handler, nullptr),
+                            TAG, "IP handler registration failed");
+        ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "Station mode setup failed");
+
+        memcpy(config.sta.ssid, ssid, strlen(ssid));
+        memcpy(config.sta.password, password, strlen(password));
+        ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_STA, &config), TAG, "Station configuration failed");
+        ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "Wi-Fi start failed");
+        ESP_RETURN_ON_ERROR(esp_wifi_connect(), TAG, "Station connection start failed");
+        ESP_LOGI(TAG, "Started in station mode");
+    } else {
+        ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_AP), TAG, "Access point mode setup failed");
+
+        memcpy(config.ap.ssid, ssid, strlen(ssid));
+        memcpy(config.ap.password, password, strlen(password));
+        config.ap.ssid_len = strlen(ssid);
+        config.ap.channel = 1;
+        config.ap.max_connection = 4;
+        config.ap.authmode = WIFI_AUTH_WPA2_PSK;
+        ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_AP, &config), TAG, "Access point configuration failed");
+        ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "Wi-Fi start failed");
+        ESP_LOGI(TAG, "Started access point");
+    }
+
+    return ESP_OK;
+}
+
+ /* --------------------------------------------------------------------------------
+ * Commands
+ * -------------------------------------------------------------------------------- */
+
+static int set_wifi_mode(int argc, char **argv)
+{
+    if (argc != 2 || (strcmp(argv[1], "sta") != 0 && strcmp(argv[1], "ap") != 0)) {
+        printf("Usage: wifi_mode <sta|ap>\n");
+        return 1;
+    }
+
+    esp_err_t err = save_setting("mode", argv[1]);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to save Wi-Fi mode: %s", esp_err_to_name(err));
+        return 1;
+    }
+
+    report_wifi_setting_saved();
+    return 0;
+}
+
+static int set_wifi_credentials(int argc, char **argv)
+{
+    if (argc != 4) {
+        printf("Usage: wifi_credentials <sta|ap> <ssid> <password>\n");
+        return 1;
+    }
+
+    const bool station_mode = strcmp(argv[1], "sta") == 0;
+    const bool access_point_mode = strcmp(argv[1], "ap") == 0;
+    const size_t ssid_length = strlen(argv[2]);
+    const size_t password_length = strlen(argv[3]);
+    if ((!station_mode && !access_point_mode) || ssid_length == 0 || ssid_length > 32 ||
+        password_length > 63 || (access_point_mode && password_length < 8)) {
+        printf("Invalid settings: use sta/ap, a 1-32 character SSID, and an AP password of 8-63 characters\n");
+        return 1;
+    }
+
+    const char *ssid_key = station_mode ? "sta.ssid" : "ap.ssid";
+    const char *password_key = station_mode ? "sta.password" : "ap.password";
+    nvs_handle_t nvs = 0;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        err = nvs_set_str(nvs, ssid_key, argv[2]);
+    }
+    if (err == ESP_OK) {
+        err = nvs_set_str(nvs, password_key, argv[3]);
+    }
+    if (err == ESP_OK) {
+        err = nvs_commit(nvs);
+    }
+    if (nvs) {
+        nvs_close(nvs);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to save Wi-Fi credentials: %s", esp_err_to_name(err));
+        return 1;
+    }
+
+    report_wifi_setting_saved();
+    return 0;
+}
+
+static int set_ap_subnet(int argc, char **argv)
+{
+    if (argc != 2) {
+        printf("Usage: wifi_ap_subnet <network/prefix|empty>\n");
+        printf("Example: wifi_ap_subnet 192.168.10.0/24; use \"\" for the ESP-IDF default\n");
+        return 1;
+    }
+
+    esp_netif_ip_info_t ip_info = {};
+    if (argv[1][0] != '\0' && parse_ap_subnet(argv[1], &ip_info) != ESP_OK) {
+        printf("Invalid subnet; use a network CIDR with prefix /1 through /30, e.g. 192.168.10.0/24\n");
+        return 1;
+    }
+
+    esp_err_t err = save_setting(AP_SUBNET_KEY, argv[1]);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to save AP subnet: %s", esp_err_to_name(err));
+        return 1;
+    }
+
+    report_wifi_setting_saved();
+    return 0;
+}
+
+static int set_mdns_hostname(int argc, char **argv)
+{
+    if (argc != 2) {
+        printf("Usage: wifi_hostname <hostname|empty>\n");
+        printf("Use \"\" to restore the Kconfig default hostname\n");
+        return 1;
+    }
+
+    if (argv[1][0] != '\0' && !is_valid_mdns_hostname(argv[1])) {
+        printf("Invalid hostname; use a 1-63 character DNS label containing only letters, digits, or hyphens\n");
+        return 1;
+    }
+
+    esp_err_t err = save_setting(MDNS_HOSTNAME_KEY, argv[1]);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to save mDNS hostname: %s", esp_err_to_name(err));
+        return 1;
+    }
+
+    report_wifi_setting_saved();
+    return 0;
+}
+
+static void register_commands(void)
+{
+    constexpr esp_console_cmd_t mode_cmd = {
+        .command = "wifi_mode",
+        .help = "Save station or access-point mode; restart to apply",
+        .hint = "<sta|ap>",
+        .func = &set_wifi_mode,
+        .argtable = nullptr,
+        .func_w_context = nullptr,
+        .context = nullptr,
+    };
+    ESP_ERROR_CHECK(esp_console_cmd_register(&mode_cmd));
+
+    constexpr esp_console_cmd_t credentials_cmd = {
+        .command = "wifi_credentials",
+        .help = "Save station or access-point SSID/password; restart to apply",
+        .hint = "<sta|ap> <ssid> <password>",
+        .func = &set_wifi_credentials,
+        .argtable = nullptr,
+        .func_w_context = nullptr,
+        .context = nullptr,
+    };
+    ESP_ERROR_CHECK(esp_console_cmd_register(&credentials_cmd));
+
+    constexpr esp_console_cmd_t subnet_cmd = {
+        .command = "wifi_ap_subnet",
+        .help = "Save the AP IPv4 subnet; restart to apply (empty restores ESP-IDF default)",
+        .hint = "<network/prefix|empty>",
+        .func = &set_ap_subnet,
+        .argtable = nullptr,
+        .func_w_context = nullptr,
+        .context = nullptr,
+    };
+    ESP_ERROR_CHECK(esp_console_cmd_register(&subnet_cmd));
+
+    constexpr esp_console_cmd_t hostname_cmd = {
+        .command = "wifi_hostname",
+        .help = "Save the mDNS hostname; restart to apply (empty restores Kconfig default)",
+        .hint = "<hostname|empty>",
+        .func = &set_mdns_hostname,
+        .argtable = nullptr,
+        .func_w_context = nullptr,
+        .context = nullptr,
+    };
+    ESP_ERROR_CHECK(esp_console_cmd_register(&hostname_cmd));
+}
+
+ /* --------------------------------------------------------------------------------
+ * Public
+ * -------------------------------------------------------------------------------- */
+
+void init(void)
+{
+    register_commands();
+    const esp_err_t err = init_wifi();
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGW(TAG, "Wi-Fi settings are incomplete; Wi-Fi is disabled until configured from the console");
+        return;
+    }
+    ESP_ERROR_CHECK(err);
+}
+
+}
