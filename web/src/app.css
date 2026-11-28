@@ -308,6 +308,17 @@ h2 {
 .field input:focus { outline: 2px solid #91a94b; outline-offset: 1px; }
 .field input::placeholder { color: #92998e; }
 .timeout-field { max-width: 260px; }
+.timeout-field input:disabled { cursor: not-allowed; opacity: 0.65; }
+.timeout-toggle {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: #616a5d;
+  font-size: 12px;
+  font-weight: 600;
+}
+.timeout-toggle input { width: 16px; height: 16px; margin: 0; accent-color: var(--ink); }
+.timeout-toggle input:focus-visible { outline: 2px solid #91a94b; outline-offset: 2px; }
 .number-input-wrap { position: relative; display: block; }
 .number-input-wrap input { padding-right: 76px; }
 .number-input-wrap > span {

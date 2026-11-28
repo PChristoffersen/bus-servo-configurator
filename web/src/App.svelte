@@ -5,46 +5,38 @@
   import StatusView from "./components/StatusView.svelte";
   import type { ConnectionState, DeviceView, StatusMessage } from "./lib/device-types";
 
-  let activeView: DeviceView = "status";
-  let settingsMounted = false;
+  function viewFromPath(pathname: string): DeviceView {
+    return pathname === "/settings" ? "settings" : "status";
+  }
+
+  let activeView: DeviceView = typeof window === "undefined"
+    ? "status"
+    : viewFromPath(window.location.pathname);
+  let settingsMounted = activeView === "settings";
   let connection: ConnectionState = "Connecting";
   let uptimeMs: number | null = null;
   let freeHeapBytes: number | null = null;
   let responseMs: number | null = null;
-  let restartPending = false;
-  let restartMessage = "";
-  let restartMessageTimer: number | undefined;
 
-  function openView(view: DeviceView) {
+  function setView(view: DeviceView) {
     activeView = view;
     if (view === "settings") settingsMounted = true;
   }
 
-  function setRestartMessage(message: string, clearAfterMs?: number) {
-    window.clearTimeout(restartMessageTimer);
-    restartMessageTimer = undefined;
-    restartMessage = message;
-    if (clearAfterMs !== undefined) {
-      restartMessageTimer = window.setTimeout(() => {
-        restartMessage = "";
-        restartMessageTimer = undefined;
-      }, clearAfterMs);
+  function openView(view: DeviceView) {
+    const path = view === "settings" ? "/settings" : "/";
+    if (window.location.pathname !== path) {
+      window.history.pushState(null, "", path);
     }
+    setView(view);
   }
 
-  async function restartDevice() {
-    if (!window.confirm("Restart the device now?")) return;
-    restartPending = true;
-    setRestartMessage("");
-    try {
-      const response = await fetch("/api/system/restart", { method: "POST" });
-      const result = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(result.error || "Unable to restart the device.");
-      setRestartMessage("Restart requested. Waiting for the device to reconnect.");
-    } catch (error) {
-      restartPending = false;
-      setRestartMessage(error instanceof Error ? error.message : "Unable to restart the device.");
+  function syncViewFromPath() {
+    const { pathname } = window.location;
+    if (pathname !== "/" && pathname !== "/settings") {
+      window.history.replaceState(null, "", "/");
     }
+    setView(viewFromPath(pathname));
   }
 
   function isStatusMessage(value: unknown): value is StatusMessage {
@@ -62,6 +54,9 @@
     let requestStartedAt = 0;
     let active = true;
 
+    syncViewFromPath();
+    window.addEventListener("popstate", syncViewFromPath);
+
     function requestStatus() {
       if (socket?.readyState !== WebSocket.OPEN) return;
       requestStartedAt = performance.now();
@@ -78,10 +73,6 @@
 
       currentSocket.addEventListener("open", () => {
         connection = "Online";
-        if (restartPending) {
-          restartPending = false;
-          setRestartMessage("Device restarted.", 5000);
-        }
         requestStatus();
         pollTimer = window.setInterval(requestStatus, 2000);
       });
@@ -114,9 +105,9 @@
     connect();
     return () => {
       active = false;
+      window.removeEventListener("popstate", syncViewFromPath);
       window.clearInterval(pollTimer);
       window.clearTimeout(reconnectTimer);
-      window.clearTimeout(restartMessageTimer);
       socket?.close();
     };
   });
@@ -135,7 +126,7 @@
 
   {#if settingsMounted}
     <div hidden={activeView !== "settings"}>
-      <SettingsView {restartPending} {restartMessage} onRestart={restartDevice} />
+      <SettingsView {connection} />
     </div>
   {/if}
 

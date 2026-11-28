@@ -332,7 +332,7 @@ static esp_err_t websocket_handler(httpd_req_t *request)
 esp_err_t start(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 7;
+    config.max_uri_handlers = 8;
     config.max_open_sockets = 4;
     config.lru_purge_enable = true;
 
@@ -349,6 +349,18 @@ esp_err_t start(void)
     err = httpd_register_uri_handler(server, &index_uri);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Index route registration failed: %s", esp_err_to_name(err));
+        httpd_stop(server);
+        server = nullptr;
+        return err;
+    }
+
+    httpd_uri_t settings_page_uri = {};
+    settings_page_uri.uri = "/settings";
+    settings_page_uri.method = HTTP_GET;
+    settings_page_uri.handler = index_handler;
+    err = httpd_register_uri_handler(server, &settings_page_uri);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Settings page route registration failed: %s", esp_err_to_name(err));
         httpd_stop(server);
         server = nullptr;
         return err;

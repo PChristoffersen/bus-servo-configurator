@@ -1,10 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { DeviceSettings, NetworkDraft } from "../lib/device-types";
+  import type { ConnectionState, DeviceSettings, NetworkDraft } from "../lib/device-types";
 
-  export let restartPending: boolean;
-  export let restartMessage: string;
-  export let onRestart: () => void;
+  export let connection: ConnectionState;
 
   let settings: DeviceSettings | null = null;
   let networkDraft: NetworkDraft = {
@@ -17,12 +15,53 @@
     ap_password: ""
   };
   let idleTimeoutInput = "";
+  let idleTimeoutDisabled = false;
   let settingsLoading = true;
   let networkSaving = false;
   let displaySaving = false;
   let settingsError = "";
   let networkMessage = "";
   let displayMessage = "";
+  let restartPending = false;
+  let restartMessage = "";
+  let restartMessageTimer: number | undefined;
+  let disconnectedAfterRestart = false;
+
+  $: if (restartPending && connection !== "Online") disconnectedAfterRestart = true;
+  $: if (restartPending && disconnectedAfterRestart && connection === "Online") {
+    restartPending = false;
+    disconnectedAfterRestart = false;
+    setRestartMessage("Device restarted.", 5000);
+  }
+
+  function setRestartMessage(message: string, clearAfterMs?: number) {
+    window.clearTimeout(restartMessageTimer);
+    restartMessageTimer = undefined;
+    restartMessage = message;
+    if (clearAfterMs !== undefined) {
+      restartMessageTimer = window.setTimeout(() => {
+        restartMessage = "";
+        restartMessageTimer = undefined;
+      }, clearAfterMs);
+    }
+  }
+
+  async function restartDevice() {
+    if (!window.confirm("Restart the device now?")) return;
+    restartPending = true;
+    disconnectedAfterRestart = false;
+    setRestartMessage("");
+    try {
+      const response = await fetch("/api/system/restart", { method: "POST" });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || "Unable to restart the device.");
+      setRestartMessage("Restart requested. Waiting for the device to reconnect.");
+    } catch (error) {
+      restartPending = false;
+      disconnectedAfterRestart = false;
+      setRestartMessage(error instanceof Error ? error.message : "Unable to restart the device.");
+    }
+  }
 
   async function loadSettings() {
     settingsLoading = true;
@@ -41,7 +80,8 @@
         sta_password: "",
         ap_password: ""
       };
-      idleTimeoutInput = String(loaded.idle_timeout_seconds);
+      idleTimeoutDisabled = loaded.idle_timeout_seconds === 0;
+      idleTimeoutInput = String(loaded.idle_timeout_seconds || loaded.idle_timeout_default_seconds || "");
     } catch (error) {
       settingsError = error instanceof Error ? error.message : "Unable to load device settings.";
     } finally {
@@ -84,16 +124,17 @@
     event.preventDefault();
     displaySaving = true;
     displayMessage = "";
+    const timeoutSeconds = idleTimeoutDisabled ? 0 : Number(idleTimeoutInput);
     try {
       const response = await fetch("/api/settings/display", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ idle_timeout_seconds: Number(idleTimeoutInput) })
+        body: JSON.stringify({ idle_timeout_seconds: timeoutSeconds })
       });
       const result = await response.json() as { error?: string };
       if (!response.ok) throw new Error(result.error || "Unable to save display settings.");
       if (settings) {
-        settings.idle_timeout_seconds = Number(idleTimeoutInput);
+        settings.idle_timeout_seconds = timeoutSeconds;
         settings.idle_timeout_saved = true;
       }
       displayMessage = "Display settings saved.";
@@ -116,7 +157,8 @@
       });
       const result = await response.json() as { error?: string };
       if (!response.ok) throw new Error(result.error || "Unable to restore the configured default.");
-      idleTimeoutInput = String(settings.idle_timeout_default_seconds);
+      idleTimeoutDisabled = settings.idle_timeout_default_seconds === 0;
+      idleTimeoutInput = String(settings.idle_timeout_default_seconds || "");
       settings.idle_timeout_seconds = settings.idle_timeout_default_seconds;
       settings.idle_timeout_saved = false;
       displayMessage = "Configured default restored.";
@@ -129,6 +171,7 @@
 
   onMount(() => {
     void loadSettings();
+    return () => window.clearTimeout(restartMessageTimer);
   });
 </script>
 
@@ -216,9 +259,14 @@
         <label class="field timeout-field">
           <span>Idle timeout</span>
           <span class="number-input-wrap">
-            <input bind:value={idleTimeoutInput} type="number" min="0" max="86400" step="1" required />
+            <input bind:value={idleTimeoutInput} type="number" min="1" max="86400" step="1" required
+              disabled={idleTimeoutDisabled} />
             <span>seconds</span>
           </span>
+        </label>
+        <label class="timeout-toggle">
+          <input bind:checked={idleTimeoutDisabled} type="checkbox" />
+          <span>Disable idle timeout</span>
         </label>
         <p class="field-caption">Configured default: {settings.idle_timeout_default_seconds} seconds</p>
         <div class="form-actions display-actions">
@@ -240,7 +288,7 @@
       <h3 id="system-heading">System</h3>
     </div>
     <div class="system-actions">
-      <button class="restart-button" type="button" onclick={onRestart} disabled={restartPending}>
+      <button class="restart-button" type="button" onclick={() => void restartDevice()} disabled={restartPending}>
         {restartPending ? "Restarting..." : "Restart device"}
       </button>
       {#if restartMessage}<p class="system-message" role="status">{restartMessage}</p>{/if}
