@@ -356,7 +356,7 @@
         </label>
         <div class="form-actions">
           <button class="primary-button" type="submit" disabled={networkSaving || settingsLoading}>
-            {networkSaving ? "Saving..." : "Save network settings"}
+            Save
           </button>
           {#if networkMessage}<p class="form-message" role="status">{networkMessage}</p>{/if}
         </div>
@@ -385,7 +385,7 @@
           <p class="field-caption">Configured default: {settings.idle_timeout_default_seconds} seconds</p>
           <div class="form-actions display-actions">
             <button class="primary-button" type="submit" disabled={displaySaving}>
-              {displaySaving ? "Saving..." : "Save timeout"}
+              Save
             </button>
             <button class="text-button" type="button" onclick={() => void resetDisplay()}
               disabled={displaySaving || !settings.idle_timeout_saved}>
@@ -414,7 +414,7 @@
           </p>
           <div class="form-actions">
             <button class="primary-button" type="submit" disabled={servoSaving || settingsLoading}>
-              {servoSaving ? "Saving..." : "Save baud rate"}
+              Save
             </button>
             <button class="text-button" type="button" onclick={() => void resetServo()}
               disabled={servoSaving || !settings.servo_baud_rate_saved}>
@@ -446,7 +446,7 @@
           </p>
           <div class="form-actions">
             <button class="primary-button" type="submit" disabled={telemetrySaving || settingsLoading}>
-              {telemetrySaving ? "Saving..." : "Save intervals"}
+              Save
             </button>
             <button class="text-button" type="button" onclick={() => void resetTelemetry()}
               disabled={telemetrySaving || !settings.servo_telemetry_intervals_saved}>

@@ -515,6 +515,59 @@ h2 {
   transform: translateY(-50%);
 }
 .field-caption { margin: -8px 0 0; color: var(--muted); font-size: 11px; }
+.servo-config-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  align-items: start;
+  gap: 20px;
+  margin-top: 24px;
+}
+.servo-config-sidebar { min-width: 0; display: grid; align-content: start; gap: 20px; }
+.servo-config-card {
+  min-width: 0;
+  border: 1px solid var(--rule);
+  padding: 24px;
+  background: rgba(255, 255, 255, 0.42);
+}
+.servo-config-card .section-heading { margin-bottom: 20px; }
+.servo-config-card .section-heading h3 { font-size: 19px; }
+.servo-config-section {
+  display: grid;
+  gap: 14px;
+  border-top: 1px solid var(--rule);
+  padding-top: 16px;
+}
+.servo-config-card .settings-form > .servo-config-section:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.servo-config-section h4 {
+  margin: 0;
+  color: #616a5d;
+  font-size: 14px;
+  font-weight: 600;
+}
+.servo-config-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 14px;
+}
+.servo-config-field-group { min-width: 0; display: grid; gap: 4px; }
+.servo-config-slider {
+  display: block;
+  width: 100%;
+  min-height: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  accent-color: var(--ink);
+  cursor: pointer;
+}
+.servo-config-slider:focus-visible { outline: 2px solid #91a94b; outline-offset: 2px; }
+.servo-config-slider:disabled { cursor: not-allowed; opacity: 0.55; }
+.servo-config-card .field-caption { margin: 0; line-height: 1.55; }
+.servo-config-card .servo-config-fields + .field-caption { margin-top: -6px; }
+.servo-config-card input:read-only { background: rgba(228, 231, 222, 0.6); }
+.servo-config-card .form-actions { margin-top: 2px; }
 .form-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 4px; }
 .display-actions { align-items: flex-start; }
 .primary-button {

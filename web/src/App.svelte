@@ -135,6 +135,14 @@
     setView("servos", servoId, detailView);
   }
 
+  function updateSelectedServoId(servoId: number) {
+    const path = selectedServoDetailView === "registers"
+      ? `/servos/${servoId}/registers`
+      : `/servos/${servoId}`;
+    window.history.replaceState(null, "", path);
+    setView("servos", servoId, selectedServoDetailView);
+  }
+
   function openServos() {
     openView("servos");
   }
@@ -357,6 +365,8 @@
       <ServoDetailView
         servoId={selectedServoId}
         servo={servos.find((item) => item.id === selectedServoId)}
+        detectedServoCount={servos.length}
+        onServoIdChange={updateSelectedServoId}
         detailView={selectedServoDetailView}
         onDetailViewChange={(view) => {
           if (selectedServoId !== null) openServoDetailView(selectedServoId, view);

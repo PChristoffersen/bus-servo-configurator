@@ -1,11 +1,13 @@
 <script lang="ts">
   import MaterialIcon from "./MaterialIcon.svelte";
+  import ServoConfigurationView from "./ServoConfigurationView.svelte";
   import RawRegisterView from "./RawRegisterView.svelte";
-  import ServoCard from "./ServoCard.svelte";
   import type { ConnectionState, RegisterValue, ServoTelemetry } from "../lib/device-types";
 
   export let servoId: number;
   export let servo: ServoTelemetry | undefined;
+  export let detectedServoCount: number;
+  export let onServoIdChange: (servoId: number) => void;
   export let detailView: "telemetry" | "registers";
   export let onDetailViewChange: (view: "telemetry" | "registers") => void;
   export let onBack: () => void;
@@ -14,7 +16,6 @@
   export let eepromLoading: boolean;
   export let eepromError: string | null;
   export let onRefreshEeprom: (servoId: number) => void;
-
 </script>
 
 <section class="servo-telemetry servo-detail-page" aria-labelledby="servo-detail-heading">
@@ -29,45 +30,47 @@
     </div>
   </div>
 
-  {#if servo}
-    <div class="mode-tabs servo-detail-tabs" aria-label="Servo details view">
-      <button
-        class:active={detailView === "telemetry"}
-        type="button"
-        aria-pressed={detailView === "telemetry"}
-        onclick={() => onDetailViewChange("telemetry")}
-      >
-        Telemetry
-      </button>
-      <button
-        class:active={detailView === "registers"}
-        type="button"
-        aria-pressed={detailView === "registers"}
-        onclick={() => onDetailViewChange("registers")}
-      >
-        Raw registers
-      </button>
-    </div>
+  <div class="mode-tabs servo-detail-tabs" aria-label="Servo details view">
+    <button
+      class:active={detailView === "telemetry"}
+      type="button"
+      aria-pressed={detailView === "telemetry"}
+      onclick={() => onDetailViewChange("telemetry")}
+    >
+      Configuration
+    </button>
+    <button
+      class:active={detailView === "registers"}
+      type="button"
+      aria-pressed={detailView === "registers"}
+      onclick={() => onDetailViewChange("registers")}
+    >
+      Raw registers
+    </button>
+  </div>
 
-    {#if detailView === "telemetry"}
-      <div class="servo-detail-grid">
-        <ServoCard {servo} />
-        <section class="servo-control-placeholder" aria-labelledby="servo-controls-heading">
-          <p class="eyebrow">Configuration</p>
-          <h3 id="servo-controls-heading">Position control</h3>
-          <p>Servo position controls will be available here.</p>
-        </section>
-      </div>
-    {:else}
-      <RawRegisterView
-        {servo}
-        {connection}
-        {eepromRegisters}
-        {eepromLoading}
-        {eepromError}
-        {onRefreshEeprom}
-      />
-    {/if}
+  {#if detailView === "telemetry"}
+    <ServoConfigurationView
+      {servoId}
+      {servo}
+      servoDetected={servo !== undefined}
+      {detectedServoCount}
+      {connection}
+      {eepromRegisters}
+      {eepromLoading}
+      {eepromError}
+      {onRefreshEeprom}
+      {onServoIdChange}
+    />
+  {:else if servo}
+    <RawRegisterView
+      {servo}
+      {connection}
+      {eepromRegisters}
+      {eepromLoading}
+      {eepromError}
+      {onRefreshEeprom}
+    />
   {:else}
     <p class="servo-empty">Servo {servoId} is not currently detected. Rescan the bus or return to the servo list.</p>
   {/if}

@@ -395,6 +395,27 @@ static bool copy_json_string(const cJSON *root, const char *key, char *value, si
     return true;
 }
 
+static bool get_optional_uint(const cJSON *root,
+                             const char *key,
+                             uint32_t maximum,
+                             bool *present,
+                             uint32_t *value)
+{
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(root, key);
+    *present = item != nullptr;
+    *value = 0;
+    if (!item) {
+        return true;
+    }
+    if (!cJSON_IsNumber(item) || item->valuedouble < 0 ||
+        item->valuedouble > maximum ||
+        item->valuedouble != static_cast<double>(static_cast<uint32_t>(item->valuedouble))) {
+        return false;
+    }
+    *value = static_cast<uint32_t>(item->valuedouble);
+    return true;
+}
+
 static bool get_optional_password(const cJSON *root, const char *key, const char **password)
 {
     const cJSON *item = cJSON_GetObjectItemCaseSensitive(root, key);
@@ -638,6 +659,166 @@ static esp_err_t settings_servo_handler(httpd_req_t *request)
     return send_json_response(request, response);
 }
 
+static bool add_eeprom_register_array(cJSON *root,
+                                      const servo::EepromRegisterArray &registers)
+{
+    cJSON *register_list = cJSON_CreateArray();
+    if (!register_list) {
+        return false;
+    }
+    for (const servo::EepromRegisterValue &reg : registers) {
+        cJSON *item = cJSON_CreateObject();
+        if (!item ||
+            !cJSON_AddNumberToObject(item, "address", reg.address) ||
+            !cJSON_AddNumberToObject(item, "value", reg.value) ||
+            !cJSON_AddItemToArray(register_list, item)) {
+            cJSON_Delete(item);
+            cJSON_Delete(register_list);
+            return false;
+        }
+    }
+    if (!cJSON_AddItemToObject(root, "registers", register_list)) {
+        cJSON_Delete(register_list);
+        return false;
+    }
+    return true;
+}
+
+static esp_err_t send_servo_configuration_response(
+    httpd_req_t *request,
+    const servo::ServoConfigurationResult &result,
+    bool succeeded,
+    const char *message = nullptr,
+    const char *status = nullptr)
+{
+    cJSON *response = cJSON_CreateObject();
+    if (!response) {
+        return ESP_ERR_NO_MEM;
+    }
+    if (!cJSON_AddBoolToObject(response, "ok", succeeded) ||
+        !cJSON_AddNumberToObject(response, "servo_id", result.servo_id) ||
+        !cJSON_AddNumberToObject(response, "baud_rate_code", result.baud_rate_code) ||
+        !cJSON_AddNumberToObject(response, "changed_field_count",
+                                 static_cast<double>(result.changed_field_count)) ||
+        !cJSON_AddBoolToObject(response, "identity_changed", result.identity_changed) ||
+        (message && !cJSON_AddStringToObject(response, "error", message)) ||
+        ((succeeded || result.changed_field_count > 0) &&
+         !add_eeprom_register_array(response, result.registers))) {
+        cJSON_Delete(response);
+        return ESP_ERR_NO_MEM;
+    }
+    if (status) {
+        httpd_resp_set_status(request, status);
+    }
+    return send_json_response(request, response);
+}
+
+static esp_err_t servo_configuration_handler(httpd_req_t *request)
+{
+    cJSON *root = nullptr;
+    esp_err_t err = read_json_body(request, &root);
+    if (err != ESP_OK) {
+        const bool too_large = err == ESP_ERR_INVALID_SIZE;
+        return send_api_error(request, too_large ? "413 Payload Too Large" : "400 Bad Request",
+                              too_large ? "Configuration request is too large"
+                                        : "Invalid configuration request");
+    }
+
+    uint32_t value = 0;
+    bool present = false;
+    if (!get_optional_uint(root, "servo_id", servo::MAX_ID, &present, &value) || !present) {
+        cJSON_Delete(root);
+        return send_api_error(request, "400 Bad Request", "A valid servo ID is required");
+    }
+    const uint8_t servo_id = static_cast<uint8_t>(value);
+    servo::ServoConfigurationUpdate update{};
+    const auto read_field = [root](const char *key, uint32_t maximum,
+                                   bool *set, uint32_t *field_value) {
+        return get_optional_uint(root, key, maximum, set, field_value);
+    };
+
+    if (!read_field("id", servo::MAX_ID, &update.set_id, &value)) {
+        cJSON_Delete(root);
+        return send_api_error(request, "400 Bad Request", "Servo ID must be between 0 and 253");
+    }
+    update.id = static_cast<uint8_t>(value);
+    if (!read_field("baud_rate_code", servo::SERVO_EEPROM_BAUD_RATE_COUNT - 1,
+                    &update.set_baud_rate, &value)) {
+        cJSON_Delete(root);
+        return send_api_error(request, "400 Bad Request", "Unsupported servo baud rate code");
+    }
+    update.baud_rate_code = static_cast<uint8_t>(value);
+    if (!read_field("min_angle_limit", 4095, &update.set_min_angle_limit, &value)) {
+        cJSON_Delete(root);
+        return send_api_error(request, "400 Bad Request", "Minimum angle limit must be 0 to 4095");
+    }
+    update.min_angle_limit = static_cast<uint16_t>(value);
+    if (!read_field("max_angle_limit", 4095, &update.set_max_angle_limit, &value)) {
+        cJSON_Delete(root);
+        return send_api_error(request, "400 Bad Request", "Maximum angle limit must be 0 to 4095");
+    }
+    update.max_angle_limit = static_cast<uint16_t>(value);
+    if (!read_field("p_coefficient", UINT8_MAX, &update.set_p_coefficient, &value)) {
+        cJSON_Delete(root);
+        return send_api_error(request, "400 Bad Request", "P coefficient must be 0 to 255");
+    }
+    update.p_coefficient = static_cast<uint8_t>(value);
+    if (!read_field("i_coefficient", UINT8_MAX, &update.set_i_coefficient, &value)) {
+        cJSON_Delete(root);
+        return send_api_error(request, "400 Bad Request", "I coefficient must be 0 to 255");
+    }
+    update.i_coefficient = static_cast<uint8_t>(value);
+    if (!read_field("d_coefficient", UINT8_MAX, &update.set_d_coefficient, &value)) {
+        cJSON_Delete(root);
+        return send_api_error(request, "400 Bad Request", "D coefficient must be 0 to 255");
+    }
+    update.d_coefficient = static_cast<uint8_t>(value);
+    if (!read_field("max_torque", 1000, &update.set_max_torque, &value)) {
+        cJSON_Delete(root);
+        return send_api_error(request, "400 Bad Request", "Maximum torque must be 0 to 1000");
+    }
+    update.max_torque = static_cast<uint16_t>(value);
+    if (!read_field("position_offset", servo::MAX_POSITION_OFFSET,
+                    &update.set_position_offset, &value)) {
+        cJSON_Delete(root);
+        return send_api_error(request, "400 Bad Request", "Position offset must be 0 to 8191");
+    }
+    update.position_offset = static_cast<uint16_t>(value);
+    if (!read_field("mode", servo::MAX_SERVO_MODE, &update.set_mode, &value)) {
+        cJSON_Delete(root);
+        return send_api_error(request, "400 Bad Request", "Servo mode must be 0 to 3");
+    }
+    update.mode = static_cast<uint8_t>(value);
+    cJSON_Delete(root);
+
+    servo::ServoConfigurationResult result{};
+    err = servo::update_configuration(servo_id, update, &result);
+    if (err == ESP_OK) {
+        return send_servo_configuration_response(request, result, true);
+    }
+
+    ESP_LOGE(TAG, "Servo configuration update failed: %s", esp_err_to_name(err));
+    if (err == ESP_ERR_INVALID_ARG) {
+        return send_servo_configuration_response(
+            request, result, false, "Invalid values or minimum angle exceeds maximum angle",
+            "400 Bad Request");
+    }
+    if (err == ESP_ERR_NOT_FOUND) {
+        return send_servo_configuration_response(
+            request, result, false, "Servo is no longer detected", "404 Not Found");
+    }
+    if (err == ESP_ERR_INVALID_STATE) {
+        const char *message = update.set_id || update.set_baud_rate
+            ? "ID and baud changes require exactly one stationary detected servo"
+            : "Servo must be stationary before EEPROM settings can be changed";
+        return send_servo_configuration_response(
+            request, result, false, message, "409 Conflict");
+    }
+    return send_servo_configuration_response(
+        request, result, false, "Unable to update servo EEPROM configuration",
+        "500 Internal Server Error");
+}
+
 static void restart_work(void *)
 {
     vTaskDelay(pdMS_TO_TICKS(750));
@@ -737,7 +918,7 @@ static esp_err_t websocket_handler(httpd_req_t *request)
 esp_err_t start(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 11;
+    config.max_uri_handlers = 12;
     config.max_open_sockets = MAX_OPEN_SOCKETS;
     config.uri_match_fn = httpd_uri_match_wildcard;
     config.lru_purge_enable = true;
@@ -864,6 +1045,18 @@ esp_err_t start(void)
     err = httpd_register_uri_handler(server, &servo_settings_uri);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Servo settings route registration failed: %s", esp_err_to_name(err));
+        httpd_stop(server);
+        server = nullptr;
+        return err;
+    }
+
+    httpd_uri_t servo_configuration_uri = {};
+    servo_configuration_uri.uri = "/api/servos/config";
+    servo_configuration_uri.method = HTTP_POST;
+    servo_configuration_uri.handler = servo_configuration_handler;
+    err = httpd_register_uri_handler(server, &servo_configuration_uri);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Servo configuration route registration failed: %s", esp_err_to_name(err));
         httpd_stop(server);
         server = nullptr;
         return err;

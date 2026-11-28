@@ -396,6 +396,96 @@ static void telemetry_task(void *)
     }
 }
 
+static esp_err_t read_eeprom_registers_locked(uint8_t servo_id,
+                                               EepromRegisterArray *registers)
+{
+    uint8_t firmware_version[2] = {};
+    uint8_t servo_settings[6] = {};
+    uint8_t limits_and_tuning[17] = {};
+    uint8_t protection_and_resolution[5] = {};
+    uint8_t offset_and_mode[6] = {};
+    const bool read_succeeded =
+        bus.Read(servo_id, 0, firmware_version, 2) == 2 &&
+        bus.Read(servo_id, 3, servo_settings, 6) == 6 &&
+        bus.Read(servo_id, 9, limits_and_tuning, 17) == 17 &&
+        bus.Read(servo_id, 26, protection_and_resolution, 5) == 5 &&
+        bus.Read(servo_id, 31, offset_and_mode, 6) == 6;
+    if (!read_succeeded) {
+        ESP_LOGW(TAG, "EEPROM register read failed for servo %u (protocol error %u)",
+                 static_cast<unsigned>(servo_id),
+                 static_cast<unsigned>(bus.getLastError()));
+        return ESP_FAIL;
+    }
+
+    EepromRegisterArray result{};
+    size_t index = 0;
+    const auto append_block = [&result, &index](uint8_t start_address,
+                                                const uint8_t *values,
+                                                size_t length) {
+        for (size_t i = 0; i < length; i++) {
+            result[index++] = {
+                static_cast<uint8_t>(start_address + i),
+                values[i]
+            };
+        }
+    };
+    append_block(0, firmware_version, sizeof(firmware_version));
+    append_block(3, servo_settings, sizeof(servo_settings));
+    append_block(9, limits_and_tuning, sizeof(limits_and_tuning));
+    append_block(26, protection_and_resolution, sizeof(protection_and_resolution));
+    append_block(31, offset_and_mode, sizeof(offset_and_mode));
+    *registers = result;
+    return ESP_OK;
+}
+
+static bool get_eeprom_register_value(const EepromRegisterArray &registers,
+                                      uint8_t address,
+                                      uint8_t *value)
+{
+    for (const EepromRegisterValue &reg : registers) {
+        if (reg.address == address) {
+            *value = reg.value;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool get_eeprom_register_word(const EepromRegisterArray &registers,
+                                     uint8_t address,
+                                     uint16_t *value)
+{
+    uint8_t low = 0;
+    uint8_t high = 0;
+    if (!get_eeprom_register_value(registers, address, &low) ||
+        !get_eeprom_register_value(registers, static_cast<uint8_t>(address + 1), &high)) {
+        return false;
+    }
+    *value = static_cast<uint16_t>(low) | (static_cast<uint16_t>(high) << 8);
+    return true;
+}
+
+static void set_eeprom_register_value(EepromRegisterArray *registers,
+                                      uint8_t address,
+                                      uint8_t value)
+{
+    for (EepromRegisterValue &reg : *registers) {
+        if (reg.address == address) {
+            reg.value = value;
+            return;
+        }
+    }
+}
+
+static void set_eeprom_register_word(EepromRegisterArray *registers,
+                                     uint8_t address,
+                                     uint16_t value)
+{
+    set_eeprom_register_value(registers, address, static_cast<uint8_t>(value & 0xff));
+    set_eeprom_register_value(registers, static_cast<uint8_t>(address + 1),
+                              static_cast<uint8_t>(value >> 8));
+}
+
 /* --------------------------------------------------------------------------------
  * Public
  * -------------------------------------------------------------------------------- */
@@ -697,45 +787,285 @@ esp_err_t read_eeprom_registers(uint8_t servo_id, EepromRegisterArray *registers
         return ESP_ERR_NOT_FOUND;
     }
 
-    uint8_t firmware_version[2] = {};
-    uint8_t servo_settings[6] = {};
-    uint8_t limits_and_tuning[17] = {};
-    uint8_t protection_and_resolution[5] = {};
-    uint8_t offset_and_mode[6] = {};
-    const bool read_succeeded =
-        bus.Read(servo_id, 0, firmware_version, 2) == 2 &&
-        bus.Read(servo_id, 3, servo_settings, 6) == 6 &&
-        bus.Read(servo_id, 9, limits_and_tuning, 17) == 17 &&
-        bus.Read(servo_id, 26, protection_and_resolution, 5) == 5 &&
-        bus.Read(servo_id, 31, offset_and_mode, 6) == 6;
-    const uint8_t protocol_error = bus.getLastError();
+    const esp_err_t err = read_eeprom_registers_locked(servo_id, registers);
     xSemaphoreGive(bus_mutex);
-    if (!read_succeeded) {
-        ESP_LOGW(TAG, "EEPROM register read failed for servo %u (protocol error %u)",
-                 static_cast<unsigned>(servo_id),
-                 static_cast<unsigned>(protocol_error));
-        return ESP_FAIL;
+    return err;
+}
+
+esp_err_t update_configuration(uint8_t servo_id,
+                               const ServoConfigurationUpdate &update,
+                               ServoConfigurationResult *result)
+{
+    ESP_RETURN_ON_FALSE(result, ESP_ERR_INVALID_ARG, TAG,
+                        "Servo configuration result is null");
+    ESP_RETURN_ON_FALSE(servo_id <= MAX_ID, ESP_ERR_INVALID_ARG, TAG,
+                        "Invalid servo ID for configuration update");
+    ESP_RETURN_ON_FALSE(!update.set_id || update.id <= MAX_ID, ESP_ERR_INVALID_ARG, TAG,
+                        "Configured servo ID is out of range");
+    ESP_RETURN_ON_FALSE(!update.set_baud_rate ||
+                            update.baud_rate_code < SERVO_EEPROM_BAUD_RATE_COUNT,
+                        ESP_ERR_INVALID_ARG, TAG, "Servo EEPROM baud rate code is unsupported");
+    ESP_RETURN_ON_FALSE(!update.set_min_angle_limit || update.min_angle_limit <= 4095,
+                        ESP_ERR_INVALID_ARG, TAG, "Minimum angle limit is out of range");
+    ESP_RETURN_ON_FALSE(!update.set_max_angle_limit || update.max_angle_limit <= 4095,
+                        ESP_ERR_INVALID_ARG, TAG, "Maximum angle limit is out of range");
+    ESP_RETURN_ON_FALSE(!update.set_max_torque || update.max_torque <= 1000,
+                        ESP_ERR_INVALID_ARG, TAG, "Maximum torque is out of range");
+    ESP_RETURN_ON_FALSE(!update.set_position_offset ||
+                            update.position_offset <= MAX_POSITION_OFFSET,
+                        ESP_ERR_INVALID_ARG, TAG, "Position offset is out of range");
+    ESP_RETURN_ON_FALSE(!update.set_mode || update.mode <= MAX_SERVO_MODE,
+                        ESP_ERR_INVALID_ARG, TAG, "Servo mode is out of range");
+    ESP_RETURN_ON_FALSE(bus_mutex, ESP_ERR_INVALID_STATE, TAG,
+                        "Servo bus not initialized");
+
+    *result = {};
+    xSemaphoreTake(bus_mutex, portMAX_DELAY);
+
+    size_t servo_index = detected_servo_count;
+    for (size_t i = 0; i < detected_servo_count; i++) {
+        if (detected_servos[i].id == servo_id) {
+            servo_index = i;
+            break;
+        }
+    }
+    if (servo_index == detected_servo_count) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_NOT_FOUND;
     }
 
-    EepromRegisterArray result{};
-    size_t index = 0;
-    const auto append_block = [&result, &index](uint8_t start_address,
-                                                const uint8_t *values,
-                                                size_t length) {
-        for (size_t i = 0; i < length; i++) {
-            result[index++] = {
-                static_cast<uint8_t>(start_address + i),
-                values[i]
-            };
+    EepromRegisterArray current_registers{};
+    esp_err_t err = read_eeprom_registers_locked(servo_id, &current_registers);
+    if (err != ESP_OK) {
+        xSemaphoreGive(bus_mutex);
+        return err;
+    }
+
+    uint8_t current_id = 0;
+    uint8_t current_baud_code = 0;
+    uint8_t current_p = 0;
+    uint8_t current_i = 0;
+    uint8_t current_d = 0;
+    uint16_t current_min_angle = 0;
+    uint16_t current_max_angle = 0;
+    uint16_t current_max_torque = 0;
+    uint16_t current_position_offset = 0;
+    uint8_t current_mode = 0;
+    const bool configuration_found =
+        get_eeprom_register_value(current_registers, 5, &current_id) &&
+        get_eeprom_register_value(current_registers, 6, &current_baud_code) &&
+        get_eeprom_register_word(current_registers, 9, &current_min_angle) &&
+        get_eeprom_register_word(current_registers, 11, &current_max_angle) &&
+        get_eeprom_register_word(current_registers, 16, &current_max_torque) &&
+        get_eeprom_register_value(current_registers, 21, &current_p) &&
+        get_eeprom_register_value(current_registers, 22, &current_d) &&
+        get_eeprom_register_value(current_registers, 23, &current_i) &&
+        get_eeprom_register_word(current_registers, 31, &current_position_offset) &&
+        get_eeprom_register_value(current_registers, 33, &current_mode);
+    if (!configuration_found || current_id != servo_id) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    const uint8_t next_id = update.set_id ? update.id : current_id;
+    const uint8_t next_baud_code =
+        update.set_baud_rate ? update.baud_rate_code : current_baud_code;
+    const uint16_t next_min_angle =
+        update.set_min_angle_limit ? update.min_angle_limit : current_min_angle;
+    const uint16_t next_max_angle =
+        update.set_max_angle_limit ? update.max_angle_limit : current_max_angle;
+    if (next_min_angle > next_max_angle) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    const bool id_changed = next_id != current_id;
+    const bool baud_changed = next_baud_code != current_baud_code;
+    const bool min_angle_changed = next_min_angle != current_min_angle;
+    const bool max_angle_changed = next_max_angle != current_max_angle;
+    const bool p_changed = update.set_p_coefficient && update.p_coefficient != current_p;
+    const bool i_changed = update.set_i_coefficient && update.i_coefficient != current_i;
+    const bool d_changed = update.set_d_coefficient && update.d_coefficient != current_d;
+    const bool max_torque_changed =
+        update.set_max_torque && update.max_torque != current_max_torque;
+    const bool position_offset_changed =
+        update.set_position_offset && update.position_offset != current_position_offset;
+    const uint8_t next_mode = update.set_mode ? update.mode : current_mode;
+    const bool mode_changed = next_mode != current_mode;
+    const size_t requested_change_count =
+        static_cast<size_t>(id_changed) + static_cast<size_t>(baud_changed) +
+        static_cast<size_t>(min_angle_changed) + static_cast<size_t>(max_angle_changed) +
+        static_cast<size_t>(p_changed) + static_cast<size_t>(i_changed) +
+        static_cast<size_t>(d_changed) + static_cast<size_t>(max_torque_changed) +
+        static_cast<size_t>(position_offset_changed) + static_cast<size_t>(mode_changed);
+    result->servo_id = current_id;
+    result->baud_rate_code = current_baud_code;
+    result->registers = current_registers;
+    if (requested_change_count == 0) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_OK;
+    }
+
+    if ((id_changed || baud_changed) && detected_servo_count != 1) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    uint8_t torque_value = 0;
+    uint8_t moving_value = 0;
+    if (bus.Read(servo_id, SMS_STS_TORQUE_ENABLE, &torque_value, 1) != 1 ||
+        bus.Read(servo_id, SMS_STS_MOVING, &moving_value, 1) != 1) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_FAIL;
+    }
+    if (moving_value != 0 || torque_value > 1) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    const uint32_t previous_baud_rate = configured_baud_rate;
+    const bool previous_baud_rate_saved = baud_rate_saved_in_nvs;
+    const uint32_t next_baud_rate =
+        baud_changed ? BAUD_RATES[next_baud_code] : configured_baud_rate;
+    bool baud_rate_storage_prepared = false;
+    if (baud_changed) {
+        err = save_baud_rate(next_baud_rate);
+        if (err != ESP_OK) {
+            xSemaphoreGive(bus_mutex);
+            return err;
         }
+        baud_rate_storage_prepared = true;
+    }
+
+    bool eeprom_may_be_unlocked = false;
+    bool torque_may_be_disabled = torque_value != 0;
+    uint8_t active_id = current_id;
+    esp_err_t operation_err = ESP_OK;
+    if (torque_may_be_disabled && bus.EnableTorque(active_id, 0) != 1) {
+        operation_err = ESP_FAIL;
+    }
+    if (operation_err == ESP_OK) {
+        eeprom_may_be_unlocked = true;
+        if (bus.unLockEprom(active_id) != 1) {
+            operation_err = ESP_FAIL;
+        }
+    }
+
+    const auto write_byte = [&](uint8_t address, uint8_t value, bool changed) {
+        if (operation_err != ESP_OK || !changed) return;
+        if (bus.writeByte(active_id, address, value) != 1) {
+            operation_err = ESP_FAIL;
+            return;
+        }
+        set_eeprom_register_value(&result->registers, address, value);
+        result->changed_field_count++;
     };
-    append_block(0, firmware_version, sizeof(firmware_version));
-    append_block(3, servo_settings, sizeof(servo_settings));
-    append_block(9, limits_and_tuning, sizeof(limits_and_tuning));
-    append_block(26, protection_and_resolution, sizeof(protection_and_resolution));
-    append_block(31, offset_and_mode, sizeof(offset_and_mode));
-    *registers = result;
-    return ESP_OK;
+    const auto write_word = [&](uint8_t address, uint16_t value, bool changed) {
+        if (operation_err != ESP_OK || !changed) return;
+        if (bus.writeWord(active_id, address, value) != 1) {
+            operation_err = ESP_FAIL;
+            return;
+        }
+        set_eeprom_register_word(&result->registers, address, value);
+        result->changed_field_count++;
+    };
+
+    write_word(9, next_min_angle, min_angle_changed);
+    write_word(11, next_max_angle, max_angle_changed);
+    write_word(16, update.max_torque, max_torque_changed);
+    write_byte(21, update.p_coefficient, p_changed);
+    write_byte(22, update.d_coefficient, d_changed);
+    write_byte(23, update.i_coefficient, i_changed);
+    write_word(31, update.position_offset, position_offset_changed);
+    write_byte(33, next_mode, mode_changed);
+
+    if (operation_err == ESP_OK && id_changed) {
+        if (bus.writeByte(active_id, 5, next_id) == 1 || bus.Ping(next_id) == next_id) {
+            active_id = next_id;
+            detected_servos[servo_index].id = active_id;
+            set_eeprom_register_value(&result->registers, 5, active_id);
+            result->servo_id = active_id;
+            result->changed_field_count++;
+            result->identity_changed = true;
+        } else {
+            operation_err = ESP_FAIL;
+        }
+    }
+
+    bool baud_register_written = false;
+    if (operation_err == ESP_OK && baud_changed) {
+        if (bus.writeByte(active_id, 6, next_baud_code) != 1) {
+            operation_err = ESP_FAIL;
+        } else {
+            baud_register_written = true;
+            set_eeprom_register_value(&result->registers, 6, next_baud_code);
+            result->baud_rate_code = next_baud_code;
+            result->changed_field_count++;
+            result->identity_changed = true;
+            err = uart_set_baudrate(board::SERVO_UART_PORT, next_baud_rate);
+            if (err == ESP_OK) {
+                configured_baud_rate = next_baud_rate;
+                baud_rate_saved_in_nvs = true;
+                reset_bus_metrics_baseline_locked();
+            } else {
+                ESP_LOGE(TAG, "Servo baud rate changed but controller UART update failed: %s",
+                         esp_err_to_name(err));
+                operation_err = err;
+            }
+        }
+    }
+
+    if (baud_rate_storage_prepared && !baud_register_written) {
+        const esp_err_t restore_err = previous_baud_rate_saved
+            ? save_baud_rate(previous_baud_rate)
+            : clear_saved_baud_rate();
+        if (restore_err != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to restore saved controller baud rate: %s",
+                     esp_err_to_name(restore_err));
+            if (operation_err == ESP_OK) operation_err = restore_err;
+        }
+    }
+
+    if (eeprom_may_be_unlocked && bus.LockEprom(active_id) != 1) {
+        ESP_LOGE(TAG, "Failed to lock EEPROM for servo %u", static_cast<unsigned>(active_id));
+        if (operation_err == ESP_OK) operation_err = ESP_FAIL;
+    }
+    if (torque_may_be_disabled && bus.EnableTorque(active_id, torque_value) != 1) {
+        ESP_LOGE(TAG, "Failed to restore torque for servo %u", static_cast<unsigned>(active_id));
+        if (operation_err == ESP_OK) operation_err = ESP_FAIL;
+    }
+
+    detected_servos[servo_index].torque_enabled = torque_value != 0;
+    detected_servos[servo_index].telemetry_valid = false;
+    result->servo_id = active_id;
+    if (operation_err == ESP_OK) {
+        EepromRegisterArray verified_registers{};
+        err = read_eeprom_registers_locked(active_id, &verified_registers);
+        if (err == ESP_OK) {
+            result->registers = verified_registers;
+            get_eeprom_register_value(verified_registers, 6, &result->baud_rate_code);
+        } else {
+            operation_err = err;
+        }
+    }
+
+    const bool rescan_required = result->identity_changed;
+    xSemaphoreGive(bus_mutex);
+
+    if (rescan_required) {
+        const esp_err_t rescan_err = request_rescan();
+        if (rescan_err != ESP_OK && operation_err == ESP_OK) {
+            operation_err = rescan_err;
+        }
+    } else {
+        publish_telemetry_update();
+    }
+
+    if (operation_err != ESP_OK) {
+        ESP_LOGE(TAG, "Servo %u configuration update failed: %s",
+                 static_cast<unsigned>(servo_id), esp_err_to_name(operation_err));
+    }
+    return operation_err;
 }
 
 esp_err_t get_bus_metrics(BusMetrics *metrics)

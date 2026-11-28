@@ -15,14 +15,17 @@ namespace servo {
 
 constexpr uint8_t MIN_ID { 0 };
 constexpr uint8_t MAX_ID { 253 };
+inline constexpr uint16_t MAX_POSITION_OFFSET = 8191;
 inline constexpr size_t MAX_DETECTED_SERVOS = CONFIG_SERVO_MAX_DETECTED_SERVOS;
 inline constexpr uint32_t MIN_TELEMETRY_POLL_INTERVAL_MS = 20;
 inline constexpr uint32_t MAX_TELEMETRY_POLL_INTERVAL_MS = 60000;
+inline constexpr uint8_t MAX_SERVO_MODE = 3;
 inline constexpr uint8_t RAM_REGISTER_START_ADDRESS = 0x28;
 inline constexpr uint8_t RAM_REGISTER_END_ADDRESS = 0x46;
 inline constexpr size_t RAM_REGISTER_COUNT =
     RAM_REGISTER_END_ADDRESS - RAM_REGISTER_START_ADDRESS + 1;
 inline constexpr size_t EEPROM_REGISTER_COUNT = 36;
+inline constexpr size_t SERVO_EEPROM_BAUD_RATE_COUNT = 8;
 inline constexpr uint32_t BAUD_RATES[] {
     1000000, 500000, 250000, 128000, 115200, 76800,
     57600, 38400, 19200, 14400, 9600, 4800
@@ -51,6 +54,29 @@ struct EepromRegisterValue {
     uint8_t value;
 };
 
+struct ServoConfigurationUpdate {
+    bool set_id;
+    uint8_t id;
+    bool set_baud_rate;
+    uint8_t baud_rate_code;
+    bool set_min_angle_limit;
+    uint16_t min_angle_limit;
+    bool set_max_angle_limit;
+    uint16_t max_angle_limit;
+    bool set_p_coefficient;
+    uint8_t p_coefficient;
+    bool set_i_coefficient;
+    uint8_t i_coefficient;
+    bool set_d_coefficient;
+    uint8_t d_coefficient;
+    bool set_max_torque;
+    uint16_t max_torque;
+    bool set_position_offset;
+    uint16_t position_offset;
+    bool set_mode;
+    uint8_t mode;
+};
+
 struct BusMetrics {
     float utilization_percent;
     float rx_bytes_per_second;
@@ -70,11 +96,22 @@ using TelemetryUpdateCallback = void (*)(void);
 using ServoStateArray = std::array<ServoState, MAX_DETECTED_SERVOS>;
 using EepromRegisterArray = std::array<EepromRegisterValue, EEPROM_REGISTER_COUNT>;
 
+struct ServoConfigurationResult {
+    uint8_t servo_id;
+    uint8_t baud_rate_code;
+    size_t changed_field_count;
+    bool identity_changed;
+    EepromRegisterArray registers;
+};
+
 /* Initialize the servo UART and attach the protocol driver. */
 esp_err_t init(void);
 esp_err_t scan(uint8_t first_id = MIN_ID, uint8_t last_id = MAX_ID);
 esp_err_t get_states(ServoStateArray &states, size_t *count);
 esp_err_t read_eeprom_registers(uint8_t servo_id, EepromRegisterArray *registers);
+esp_err_t update_configuration(uint8_t servo_id,
+                               const ServoConfigurationUpdate &update,
+                               ServoConfigurationResult *result);
 esp_err_t get_bus_metrics(BusMetrics *metrics);
 esp_err_t request_rescan(void);
 esp_err_t get_baud_rate(uint32_t *baud_rate, bool *saved_in_nvs, uint32_t *default_baud_rate);
