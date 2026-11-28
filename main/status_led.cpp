@@ -13,11 +13,12 @@ static constexpr char TAG[] = "status_led";
 static constexpr uint32_t BRIGHTNESS = 16;
 static constexpr uint32_t IDLE_BRIGHTNESS = 2;
 static constexpr uint32_t WIFI_LED_INDEX = 0;
-static constexpr uint32_t ACTIVITY_LED_INDEX = 1;
+static constexpr uint32_t PASSTHROUGH_LED_INDEX = 1;
 static led_strip_handle_t strip = nullptr;
 static SemaphoreHandle_t mutex = nullptr;
 static WifiStatus current_wifi_status = WifiStatus::Error;
 static bool idle_mode = false;
+static bool passthrough_mode = false;
 
 static esp_err_t update_wifi_led_locked(void)
 {
@@ -42,6 +43,16 @@ static esp_err_t update_wifi_led_locked(void)
     }
 
     esp_err_t err = led_strip_set_pixel(strip, WIFI_LED_INDEX, red, green, blue);
+    if (err == ESP_OK) {
+        err = led_strip_refresh(strip);
+    }
+    return err;
+}
+
+static esp_err_t update_passthrough_led_locked(void)
+{
+    const uint32_t blue = passthrough_mode ? (idle_mode ? IDLE_BRIGHTNESS : BRIGHTNESS) : 0;
+    esp_err_t err = led_strip_set_pixel(strip, PASSTHROUGH_LED_INDEX, 0, 0, blue);
     if (err == ESP_OK) {
         err = led_strip_refresh(strip);
     }
@@ -98,25 +109,23 @@ esp_err_t set_idle(bool idle)
 
     xSemaphoreTake(mutex, portMAX_DELAY);
     idle_mode = idle;
-    const esp_err_t err = update_wifi_led_locked();
+    esp_err_t err = update_wifi_led_locked();
+    if (err == ESP_OK) {
+        err = update_passthrough_led_locked();
+    }
     xSemaphoreGive(mutex);
     return err;
 }
 
-esp_err_t set_activity_led(bool enabled)
+esp_err_t set_passthrough(bool enabled)
 {
     if (!strip || !mutex) {
         return ESP_ERR_INVALID_STATE;
     }
 
     xSemaphoreTake(mutex, portMAX_DELAY);
-    const uint32_t brightness = idle_mode ? IDLE_BRIGHTNESS : BRIGHTNESS;
-    const uint32_t red = enabled ? brightness : 0;
-    const uint32_t green = enabled ? brightness / 2 : 0;
-    esp_err_t err = led_strip_set_pixel(strip, ACTIVITY_LED_INDEX, red, green, 0);
-    if (err == ESP_OK) {
-        err = led_strip_refresh(strip);
-    }
+    passthrough_mode = enabled;
+    const esp_err_t err = update_passthrough_led_locked();
     xSemaphoreGive(mutex);
     return err;
 }

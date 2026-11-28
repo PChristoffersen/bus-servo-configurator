@@ -1,5 +1,5 @@
 export type ConnectionState = "Connecting" | "Online" | "Offline" | "Invalid response";
-export type DeviceView = "status" | "servos" | "settings";
+export type DeviceView = "status" | "servos" | "passthrough" | "settings";
 
 export type ServoTelemetry = {
   id: number;
@@ -44,6 +44,7 @@ export type StatusMessage = {
   bus_utilization_percent: number;
   bus_rx_bytes_per_second: number;
   bus_tx_bytes_per_second: number;
+  passthrough_active?: boolean;
   servos: ServoTelemetry[];
 };
 

@@ -8,7 +8,7 @@
 
 #include "board.h"
 #include "idle_manager.h"
-#include "status_led.h"
+#include "passthrough.h"
 
 namespace button {
 
@@ -20,21 +20,15 @@ static constexpr char TAG[] = "button";
 static constexpr uint16_t LONG_PRESS_MS = 800;
 static button_handle_t handle = nullptr;
 static TaskHandle_t action_task_handle = nullptr;
-static bool activity_led_on = false;
 
 static void action_task(void *)
 {
     while (true) {
-        uint32_t toggle_count = ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        while (toggle_count > 0) {
-            const bool next_state = !activity_led_on;
-            const esp_err_t err = status_led::set_activity_led(next_state);
-            if (err != ESP_OK) {
-                ESP_LOGE(TAG, "Failed to toggle activity LED: %s", esp_err_to_name(err));
-            } else {
-                activity_led_on = next_state;
-            }
-            --toggle_count;
+        // Coalesce repeated long presses queued while a mode switch was in progress.
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        const esp_err_t err = passthrough::toggle();
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to toggle servo passthrough: %s", esp_err_to_name(err));
         }
     }
 }
@@ -60,7 +54,7 @@ esp_err_t init(void)
         return ESP_ERR_INVALID_STATE;
     }
 
-    if (xTaskCreate(action_task, "button_action", 2048, nullptr, 3, &action_task_handle) != pdPASS) {
+    if (xTaskCreate(action_task, "button_action", 3072, nullptr, 3, &action_task_handle) != pdPASS) {
         action_task_handle = nullptr;
         return ESP_ERR_NO_MEM;
     }

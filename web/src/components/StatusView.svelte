@@ -9,6 +9,7 @@
   export let responseMs: number | null;
   export let servos: ServoTelemetry[];
   export let connection: ConnectionState;
+  export let passthroughActive = false;
   export let onRescan: () => void;
 
   function formatUptime(milliseconds: number | null): string {
@@ -43,13 +44,15 @@
     </div>
     <div class="servo-list-actions">
       <span>{servos.length} detected</span>
-      <button class="text-button" type="button" on:click={onRescan} disabled={connection !== "Online"}>
+      <button class="text-button" type="button" on:click={onRescan} disabled={connection !== "Online" || passthroughActive}>
         Rescan bus
       </button>
     </div>
   </div>
 
-  {#if servos.length === 0}
+  {#if passthroughActive}
+    <p class="servo-empty">Servo passthrough is active. Telemetry polling is paused while the host owns the bus.</p>
+  {:else if servos.length === 0}
     <p class="servo-empty">No servos detected. Rescan the bus after connecting or powering a servo.</p>
   {:else}
     <div class="servo-grid">
@@ -64,7 +67,7 @@
   <article class="reading">
     <p class="reading-label"><span class="index">01</span> Bus utilization</p>
     <p class="reading-value">{formatBusUtilization(busUtilizationPercent)}</p>
-    <p class="reading-note">All servo-bus traffic</p>
+    <p class="reading-note">{passthroughActive ? "Forwarded passthrough traffic" : "All servo-bus traffic"}</p>
   </article>
   <article class="reading">
     <p class="reading-label"><span class="index">02</span> Bus RX</p>

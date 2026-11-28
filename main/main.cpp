@@ -7,6 +7,7 @@
 #include "console.h"
 #include "display.h"
 #include "idle_manager.h"
+#include "passthrough.h"
 #include "servo.h"
 #include "status_led.h"
 #include "wifi.h"
@@ -21,6 +22,7 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(servo::init());
     ESP_ERROR_CHECK(wifi::init());
     ESP_ERROR_CHECK(idle_manager::init());
+    ESP_ERROR_CHECK(passthrough::init());
     ESP_ERROR_CHECK(button::init());
     ESP_ERROR_CHECK(web_server::start());
     ESP_ERROR_CHECK(console::init());

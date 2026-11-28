@@ -60,6 +60,21 @@ menu "Servo bus"
 
 endmenu
 
+menu "Servo passthrough"
+
+    config PASSTHROUGH_MAX_CONSOLE_BAUD_RATE
+        int "Maximum console baud rate in passthrough"
+        range 9600 5000000
+        default 921600
+        help
+            The console UART uses the servo bus baud rate during passthrough,
+            capped at this value. Bytes are forwarded individually, so the two
+            sides do not need identical rates. The default suits CP2102 USB
+            bridges, which cannot generate 1000000 baud and fall back to
+            921600 when a PC tool requests it.
+
+endmenu
+
 menu "Wi-Fi"
 
     config WIFI_AP_DEFAULT_SSID

@@ -14,12 +14,14 @@
 #include <freertos/task.h>
 
 #include "idle_manager.h"
+#include "passthrough.h"
 #include "servo.h"
 #include "wifi.h"
 
 namespace web_server {
 
 static constexpr char TAG[] = "web_server";
+static constexpr char PASSTHROUGH_ACTIVE_MESSAGE[] = "Servo passthrough is active";
 static constexpr size_t MAX_WS_MESSAGE_SIZE = 16;
 static constexpr size_t MAX_SETTINGS_BODY_SIZE = 1024;
 static constexpr size_t MAX_OPEN_SOCKETS = 4;
@@ -136,7 +138,8 @@ static esp_err_t build_status_payload(char **payload_out, size_t *payload_len_ou
                                  static_cast<double>(esp_timer_get_time() / 1000)) ||
     !cJSON_AddNumberToObject(root, "bus_utilization_percent", bus_metrics.utilization_percent) ||
     !cJSON_AddNumberToObject(root, "bus_rx_bytes_per_second", bus_metrics.rx_bytes_per_second) ||
-    !cJSON_AddNumberToObject(root, "bus_tx_bytes_per_second", bus_metrics.tx_bytes_per_second)) {
+    !cJSON_AddNumberToObject(root, "bus_tx_bytes_per_second", bus_metrics.tx_bytes_per_second) ||
+    !cJSON_AddBoolToObject(root, "passthrough_active", passthrough::is_active())) {
         cJSON_Delete(root);
         return ESP_ERR_NO_MEM;
     }
@@ -231,6 +234,7 @@ static esp_err_t send_eeprom_registers_frame(httpd_req_t *request, uint8_t servo
     } else {
         const char *message = read_err == ESP_ERR_NOT_FOUND
             ? "Servo is no longer detected"
+            : read_err == ESP_ERR_NOT_ALLOWED ? PASSTHROUGH_ACTIVE_MESSAGE
             : "Unable to read EEPROM registers";
         if (!cJSON_AddStringToObject(root, "message", message)) {
             cJSON_Delete(root);
@@ -497,6 +501,8 @@ static esp_err_t settings_get_handler(httpd_req_t *request)
     cJSON_AddBoolToObject(root, "idle_timeout_saved", idle_timeout_saved);
     cJSON_AddNumberToObject(root, "servo_baud_rate", servo_baud_rate);
     cJSON_AddNumberToObject(root, "servo_baud_rate_default", servo_baud_rate_default);
+    cJSON_AddNumberToObject(root, "passthrough_console_baud_rate",
+                            passthrough::console_baud_rate(servo_baud_rate));
     cJSON_AddBoolToObject(root, "servo_baud_rate_saved", servo_baud_rate_saved);
     cJSON_AddNumberToObject(root, "servo_telemetry_idle_interval_ms",
                              telemetry_intervals.idle_ms);
@@ -661,6 +667,9 @@ static esp_err_t settings_servo_handler(httpd_req_t *request)
         err = servo::set_baud_rate(static_cast<uint32_t>(baud_rate->valuedouble));
     }
     cJSON_Delete(root);
+    if (err == ESP_ERR_NOT_ALLOWED) {
+        return send_api_error(request, "409 Conflict", PASSTHROUGH_ACTIVE_MESSAGE);
+    }
     if (err != ESP_OK) {
         const bool invalid = err == ESP_ERR_INVALID_ARG;
         ESP_LOGE(TAG, "Servo setting save failed: %s", esp_err_to_name(err));
@@ -821,6 +830,10 @@ static esp_err_t servo_configuration_handler(httpd_req_t *request)
         return send_servo_configuration_response(request, result, true);
     }
 
+    if (err == ESP_ERR_NOT_ALLOWED) {
+        return send_servo_configuration_response(
+            request, result, false, PASSTHROUGH_ACTIVE_MESSAGE, "409 Conflict");
+    }
     ESP_LOGE(TAG, "Servo configuration update failed: %s", esp_err_to_name(err));
     if (err == ESP_ERR_INVALID_ARG) {
         return send_servo_configuration_response(
@@ -855,6 +868,9 @@ static esp_err_t send_servo_command_error(httpd_req_t *request, esp_err_t err,
     }
     if (err == ESP_ERR_INVALID_STATE) {
         return send_api_error(request, invalid_state_status, invalid_state_message);
+    }
+    if (err == ESP_ERR_NOT_ALLOWED) {
+        return send_api_error(request, "409 Conflict", PASSTHROUGH_ACTIVE_MESSAGE);
     }
 
     ESP_LOGE(TAG, "Servo command failed: %s", esp_err_to_name(err));
@@ -1075,6 +1091,47 @@ static esp_err_t restart_handler(httpd_req_t *request)
     return send_json_response(request, response);
 }
 
+static esp_err_t passthrough_handler(httpd_req_t *request)
+{
+    cJSON *root = nullptr;
+    esp_err_t err = read_json_body(request, &root);
+    if (err != ESP_OK) {
+        const bool too_large = err == ESP_ERR_INVALID_SIZE;
+        return send_api_error(request, too_large ? "413 Payload Too Large" : "400 Bad Request",
+                              too_large ? "Passthrough request is too large"
+                                        : "Invalid passthrough request");
+    }
+    const cJSON *enabled_item = cJSON_GetObjectItemCaseSensitive(root, "enabled");
+    if (!cJSON_IsBool(enabled_item)) {
+        cJSON_Delete(root);
+        return send_api_error(request, "400 Bad Request", "Enabled must be a boolean");
+    }
+    const bool enabled = cJSON_IsTrue(enabled_item);
+    cJSON_Delete(root);
+
+    if (enabled != passthrough::is_active()) {
+        err = enabled ? passthrough::start() : passthrough::stop();
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+            ESP_LOGE(TAG, "Servo passthrough change failed: %s", esp_err_to_name(err));
+            return send_api_error(request, "500 Internal Server Error",
+                                  enabled ? "Unable to start servo passthrough"
+                                          : "Unable to stop servo passthrough");
+        }
+        queue_status_update();
+    }
+
+    cJSON *response = cJSON_CreateObject();
+    if (!response) {
+        return ESP_ERR_NO_MEM;
+    }
+    if (!cJSON_AddBoolToObject(response, "ok", true) ||
+        !cJSON_AddBoolToObject(response, "passthrough_active", passthrough::is_active())) {
+        cJSON_Delete(response);
+        return ESP_ERR_NO_MEM;
+    }
+    return send_json_response(request, response);
+}
+
 static esp_err_t websocket_handler(httpd_req_t *request)
 {
     if (request->method == HTTP_GET) {
@@ -1101,6 +1158,10 @@ static esp_err_t websocket_handler(httpd_req_t *request)
     }
     if (strcmp(message, "rescan") == 0) {
         err = servo::request_rescan();
+        if (err == ESP_ERR_NOT_ALLOWED) {
+            return send_text_frame(request,
+                                   "{\"type\":\"error\",\"message\":\"servo passthrough is active\"}");
+        }
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "Servo rescan request failed: %s", esp_err_to_name(err));
             return send_text_frame(request,
@@ -1144,7 +1205,7 @@ static esp_err_t websocket_handler(httpd_req_t *request)
 esp_err_t start(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 16;
+    config.max_uri_handlers = 18;
     config.max_open_sockets = MAX_OPEN_SOCKETS;
     config.uri_match_fn = httpd_uri_match_wildcard;
     config.lru_purge_enable = true;
@@ -1198,6 +1259,18 @@ esp_err_t start(void)
     err = httpd_register_uri_handler(server, &servo_detail_page_uri);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Servo detail route registration failed: %s", esp_err_to_name(err));
+        httpd_stop(server);
+        server = nullptr;
+        return err;
+    }
+
+    httpd_uri_t passthrough_page_uri = {};
+    passthrough_page_uri.uri = "/passthrough";
+    passthrough_page_uri.method = HTTP_GET;
+    passthrough_page_uri.handler = index_handler;
+    err = httpd_register_uri_handler(server, &passthrough_page_uri);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Passthrough page route registration failed: %s", esp_err_to_name(err));
         httpd_stop(server);
         server = nullptr;
         return err;
@@ -1331,6 +1404,18 @@ esp_err_t start(void)
     err = httpd_register_uri_handler(server, &servo_step_uri);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Servo step route registration failed: %s", esp_err_to_name(err));
+        httpd_stop(server);
+        server = nullptr;
+        return err;
+    }
+
+    httpd_uri_t passthrough_uri = {};
+    passthrough_uri.uri = "/api/system/passthrough";
+    passthrough_uri.method = HTTP_POST;
+    passthrough_uri.handler = passthrough_handler;
+    err = httpd_register_uri_handler(server, &passthrough_uri);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Passthrough route registration failed: %s", esp_err_to_name(err));
         httpd_stop(server);
         server = nullptr;
         return err;

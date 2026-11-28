@@ -1,9 +1,12 @@
 #include "servo.h"
 
 #include <inttypes.h>
+#include <algorithm>
+#include <atomic>
 
 #include "sdkconfig.h"
 #include <freertos/FreeRTOS.h>
+#include <freertos/event_groups.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <driver/uart.h>
@@ -65,6 +68,24 @@ static uint64_t previous_rx_byte_count = 0;
 static uint64_t previous_tx_byte_count = 0;
 static uint64_t previous_bus_metrics_time_us = 0;
 static bool bus_metrics_baseline_valid = false;
+
+static constexpr uint32_t PASSTHROUGH_METRICS_INTERVAL_MS = 250;
+static constexpr uint32_t PASSTHROUGH_READ_TIMEOUT_MS = 20;
+static constexpr uint32_t PASSTHROUGH_STOP_TIMEOUT_MS = 1000;
+static constexpr uint32_t PASSTHROUGH_TASK_STACK_SIZE = 3072;
+static constexpr UBaseType_t PASSTHROUGH_TASK_PRIORITY = 12;
+static constexpr size_t PASSTHROUGH_CHUNK_SIZE = 256;
+static constexpr EventBits_t PASSTHROUGH_TO_SERVO_DONE = BIT0;
+static constexpr EventBits_t PASSTHROUGH_TO_HOST_DONE = BIT1;
+// Written under bus_mutex; read lock-free by the forwarding and telemetry tasks.
+static std::atomic<bool> passthrough_active{false};
+static std::atomic<bool> passthrough_stop_requested{false};
+static EventGroupHandle_t passthrough_events = nullptr;
+static EventBits_t passthrough_running_tasks = 0;
+static uart_port_t passthrough_host_port = UART_NUM_MAX;
+static portMUX_TYPE passthrough_counter_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint64_t passthrough_rx_byte_count = 0;
+static uint64_t passthrough_tx_byte_count = 0;
 
  /* --------------------------------------------------------------------------------
  * Private
@@ -241,10 +262,26 @@ static int32_t decode_status_word(const uint8_t *status, uint8_t address, uint8_
     return bus.decodeSignedWord(&status[address - SERVO_STATUS_START_ADDRESS], sign_bit);
 }
 
+static void add_passthrough_bytes(uint64_t *counter, int count)
+{
+    portENTER_CRITICAL(&passthrough_counter_mux);
+    *counter += static_cast<uint64_t>(count);
+    portEXIT_CRITICAL(&passthrough_counter_mux);
+}
+
+static void get_total_byte_counts(uint64_t *rx_byte_count, uint64_t *tx_byte_count)
+{
+    portENTER_CRITICAL(&passthrough_counter_mux);
+    const uint64_t forwarded_rx = passthrough_rx_byte_count;
+    const uint64_t forwarded_tx = passthrough_tx_byte_count;
+    portEXIT_CRITICAL(&passthrough_counter_mux);
+    *rx_byte_count = bus.getRxByteCount() + forwarded_rx;
+    *tx_byte_count = bus.getTxByteCount() + forwarded_tx;
+}
+
 static void reset_bus_metrics_baseline_locked(void)
 {
-    previous_rx_byte_count = bus.getRxByteCount();
-    previous_tx_byte_count = bus.getTxByteCount();
+    get_total_byte_counts(&previous_rx_byte_count, &previous_tx_byte_count);
     previous_bus_metrics_time_us = static_cast<uint64_t>(esp_timer_get_time());
     bus_metrics = {};
     bus_metrics_baseline_valid = true;
@@ -254,8 +291,9 @@ static void update_bus_metrics(void)
 {
     xSemaphoreTake(bus_mutex, portMAX_DELAY);
     const uint64_t now_us = static_cast<uint64_t>(esp_timer_get_time());
-    const uint64_t rx_byte_count = bus.getRxByteCount();
-    const uint64_t tx_byte_count = bus.getTxByteCount();
+    uint64_t rx_byte_count = 0;
+    uint64_t tx_byte_count = 0;
+    get_total_byte_counts(&rx_byte_count, &tx_byte_count);
     if (bus_metrics_baseline_valid && now_us > previous_bus_metrics_time_us) {
         const uint64_t elapsed_us = now_us - previous_bus_metrics_time_us;
         const uint64_t rx_bytes = rx_byte_count - previous_rx_byte_count;
@@ -313,6 +351,10 @@ static void request_telemetry_poll(void)
 static void poll_telemetry(void)
 {
     xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    if (passthrough_active) {
+        xSemaphoreGive(bus_mutex);
+        return;
+    }
     if (detected_servo_count == 0) {
         bus_metrics = {};
         xSemaphoreGive(bus_mutex);
@@ -385,8 +427,9 @@ static void telemetry_task(void *)
         update_bus_metrics();
         publish_telemetry_update();
 
-        const TickType_t interval_ticks =
-            pdMS_TO_TICKS(next_telemetry_interval_ms());
+        // Polling is paused in passthrough; the loop only reports forwarded traffic.
+        const TickType_t interval_ticks = pdMS_TO_TICKS(
+            passthrough_active ? PASSTHROUGH_METRICS_INTERVAL_MS : next_telemetry_interval_ms());
         const TickType_t elapsed_ticks =
             static_cast<TickType_t>(xTaskGetTickCount() - poll_started_at);
         const TickType_t wait_ticks =
@@ -394,13 +437,72 @@ static void telemetry_task(void *)
         uint32_t notification_value = 0;
         xTaskNotifyWait(0, TELEMETRY_TASK_NOTIFY_ALL, &notification_value,
                         wait_ticks);
-        if (notification_value & TELEMETRY_TASK_NOTIFY_RESCAN) {
+        if ((notification_value & TELEMETRY_TASK_NOTIFY_RESCAN) && !passthrough_active) {
             err = scan();
             if (err != ESP_OK) {
                 ESP_LOGE(TAG, "Requested servo rescan failed: %s", esp_err_to_name(err));
             }
         }
     }
+}
+
+struct PassthroughRoute {
+    bool to_servo;
+    EventBits_t done_bit;
+};
+
+static constexpr PassthroughRoute PASSTHROUGH_TO_SERVO_ROUTE{true, PASSTHROUGH_TO_SERVO_DONE};
+static constexpr PassthroughRoute PASSTHROUGH_TO_HOST_ROUTE{false, PASSTHROUGH_TO_HOST_DONE};
+
+static void passthrough_task(void *arg)
+{
+    const auto *route = static_cast<const PassthroughRoute *>(arg);
+    const uart_port_t source = route->to_servo ? passthrough_host_port : board::SERVO_UART_PORT;
+    const uart_port_t destination =
+        route->to_servo ? board::SERVO_UART_PORT : passthrough_host_port;
+    uint64_t *counter = route->to_servo ? &passthrough_tx_byte_count : &passthrough_rx_byte_count;
+    uint8_t buffer[PASSTHROUGH_CHUNK_SIZE];
+
+    while (!passthrough_stop_requested) {
+        // Block for the first byte, then drain whatever else is already buffered.
+        int length = uart_read_bytes(source, buffer, 1, pdMS_TO_TICKS(PASSTHROUGH_READ_TIMEOUT_MS));
+        if (length <= 0) {
+            continue;
+        }
+        size_t buffered = 0;
+        if (uart_get_buffered_data_len(source, &buffered) == ESP_OK && buffered > 0) {
+            const size_t extra = std::min(buffered, sizeof(buffer) - 1);
+            const int extra_length = uart_read_bytes(source, buffer + 1, extra, 0);
+            if (extra_length > 0) {
+                length += extra_length;
+            }
+        }
+        const int written = uart_write_bytes(destination, buffer, length);
+        if (written > 0) {
+            add_passthrough_bytes(counter, route->to_servo ? written : length);
+        }
+    }
+
+    xEventGroupSetBits(passthrough_events, route->done_bit);
+    vTaskDelete(nullptr);
+}
+
+static esp_err_t stop_passthrough_tasks(void)
+{
+    if (passthrough_running_tasks == 0) {
+        return ESP_OK;
+    }
+    passthrough_stop_requested = true;
+    const EventBits_t finished = xEventGroupWaitBits(
+        passthrough_events, passthrough_running_tasks, pdTRUE, pdTRUE,
+        pdMS_TO_TICKS(PASSTHROUGH_STOP_TIMEOUT_MS));
+    if ((finished & passthrough_running_tasks) != passthrough_running_tasks) {
+        ESP_LOGE(TAG, "Passthrough forwarding tasks did not stop");
+        return ESP_ERR_TIMEOUT;
+    }
+    passthrough_running_tasks = 0;
+    passthrough_host_port = UART_NUM_MAX;
+    return ESP_OK;
 }
 
 static esp_err_t read_eeprom_registers_locked(uint8_t servo_id,
@@ -513,6 +615,9 @@ esp_err_t init(void)
 
     bus_mutex = xSemaphoreCreateMutex();
     ESP_RETURN_ON_FALSE(bus_mutex, ESP_ERR_NO_MEM, TAG, "Failed to create bus mutex");
+    passthrough_events = xEventGroupCreate();
+    ESP_RETURN_ON_FALSE(passthrough_events, ESP_ERR_NO_MEM, TAG,
+                        "Failed to create passthrough event group");
 
     bus.attach(board::SERVO_UART_PORT);
     bus.syncReadRxBuff = nullptr;
@@ -554,6 +659,10 @@ esp_err_t set_baud_rate(uint32_t baud_rate)
     }
 
     xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    if (passthrough_active) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_NOT_ALLOWED;
+    }
     const uint32_t old_baud_rate = configured_baud_rate;
     esp_err_t err = uart_set_baudrate(board::SERVO_UART_PORT, baud_rate);
     if (err == ESP_OK) {
@@ -586,6 +695,10 @@ esp_err_t reset_baud_rate(void)
     }
 
     xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    if (passthrough_active) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_NOT_ALLOWED;
+    }
     const uint32_t old_baud_rate = configured_baud_rate;
     esp_err_t err = uart_set_baudrate(board::SERVO_UART_PORT, CONFIG_SERVO_BAUD_RATE);
     if (err == ESP_OK) {
@@ -700,6 +813,10 @@ esp_err_t scan(uint8_t first_id, uint8_t last_id)
     ESP_RETURN_ON_FALSE(first_id <= last_id && last_id <= MAX_ID, ESP_ERR_INVALID_ARG, TAG, "Invalid ID range");
 
     xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    if (passthrough_active) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_NOT_ALLOWED;
+    }
     detected_servos.fill(ServoState{});
     detected_servo_count = 0;
     size_t found_count = 0;
@@ -761,6 +878,10 @@ esp_err_t set_torque_enabled(uint8_t servo_id, bool enabled)
                         "Servo bus not initialized");
 
     xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    if (passthrough_active) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_NOT_ALLOWED;
+    }
     size_t state_index = detected_servo_count;
     for (size_t i = 0; i < detected_servo_count; i++) {
         if (detected_servos[i].id == servo_id) {
@@ -800,6 +921,10 @@ esp_err_t write_position(uint8_t servo_id, uint16_t position, uint16_t speed,
                         "Servo bus not initialized");
 
     xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    if (passthrough_active) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_NOT_ALLOWED;
+    }
     bool servo_detected = false;
     for (size_t i = 0; i < detected_servo_count; i++) {
         if (detected_servos[i].id == servo_id) {
@@ -843,6 +968,10 @@ esp_err_t write_motor_speed(uint8_t servo_id, int16_t speed)
                         "Servo bus not initialized");
 
     xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    if (passthrough_active) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_NOT_ALLOWED;
+    }
     bool servo_detected = false;
     for (size_t i = 0; i < detected_servo_count; i++) {
         if (detected_servos[i].id == servo_id) {
@@ -907,6 +1036,10 @@ esp_err_t write_step(uint8_t servo_id, int16_t step_count, uint16_t speed,
                         "Servo bus not initialized");
 
     xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    if (passthrough_active) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_NOT_ALLOWED;
+    }
     bool servo_detected = false;
     for (size_t i = 0; i < detected_servo_count; i++) {
         if (detected_servos[i].id == servo_id) {
@@ -962,6 +1095,10 @@ esp_err_t read_eeprom_registers(uint8_t servo_id, EepromRegisterArray *registers
                         "Servo bus not initialized");
 
     xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    if (passthrough_active) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_NOT_ALLOWED;
+    }
     bool servo_detected = false;
     for (size_t i = 0; i < detected_servo_count; i++) {
         if (detected_servos[i].id == servo_id) {
@@ -1008,6 +1145,10 @@ esp_err_t update_configuration(uint8_t servo_id,
 
     *result = {};
     xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    if (passthrough_active) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_NOT_ALLOWED;
+    }
 
     size_t servo_index = detected_servo_count;
     for (size_t i = 0; i < detected_servo_count; i++) {
@@ -1277,8 +1418,109 @@ esp_err_t request_rescan(void)
 {
     ESP_RETURN_ON_FALSE(telemetry_task_handle, ESP_ERR_INVALID_STATE, TAG,
                         "Servo telemetry task not initialized");
+    if (passthrough_active) {
+        return ESP_ERR_NOT_ALLOWED;
+    }
     xTaskNotify(telemetry_task_handle, TELEMETRY_TASK_NOTIFY_RESCAN, eSetBits);
     return ESP_OK;
+}
+
+esp_err_t claim_passthrough(uint32_t *baud_rate)
+{
+    ESP_RETURN_ON_FALSE(baud_rate, ESP_ERR_INVALID_ARG, TAG, "Passthrough baud output is null");
+    ESP_RETURN_ON_FALSE(bus_mutex && passthrough_events, ESP_ERR_INVALID_STATE, TAG,
+                        "Servo bus not initialized");
+
+    // Holding the mutex guarantees no telemetry or command transaction is in flight.
+    xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    if (passthrough_active) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+    passthrough_active = true;
+    detected_servos.fill(ServoState{});
+    detected_servo_count = 0;
+    *baud_rate = configured_baud_rate;
+    uart_wait_tx_done(board::SERVO_UART_PORT, pdMS_TO_TICKS(PASSTHROUGH_STOP_TIMEOUT_MS));
+    uart_flush_input(board::SERVO_UART_PORT);
+    reset_bus_metrics_baseline_locked();
+    xSemaphoreGive(bus_mutex);
+
+    request_telemetry_poll();
+    ESP_LOGI(TAG, "Servo bus claimed for passthrough at %" PRIu32 " baud", *baud_rate);
+    return ESP_OK;
+}
+
+esp_err_t start_passthrough_forwarding(uart_port_t host_port)
+{
+    ESP_RETURN_ON_FALSE(host_port < UART_NUM_MAX && host_port != board::SERVO_UART_PORT,
+                        ESP_ERR_INVALID_ARG, TAG, "Invalid passthrough host UART");
+    ESP_RETURN_ON_FALSE(uart_is_driver_installed(host_port), ESP_ERR_INVALID_STATE, TAG,
+                        "Passthrough host UART driver not installed");
+
+    xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    if (!passthrough_active || passthrough_running_tasks != 0) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+    passthrough_host_port = host_port;
+    passthrough_stop_requested = false;
+    xEventGroupClearBits(passthrough_events, PASSTHROUGH_TO_SERVO_DONE | PASSTHROUGH_TO_HOST_DONE);
+
+    esp_err_t err = ESP_OK;
+    if (xTaskCreate(passthrough_task, "pt_to_servo", PASSTHROUGH_TASK_STACK_SIZE,
+                    const_cast<PassthroughRoute *>(&PASSTHROUGH_TO_SERVO_ROUTE),
+                    PASSTHROUGH_TASK_PRIORITY, nullptr) == pdPASS) {
+        passthrough_running_tasks |= PASSTHROUGH_TO_SERVO_DONE;
+    } else {
+        err = ESP_ERR_NO_MEM;
+    }
+    if (err == ESP_OK) {
+        if (xTaskCreate(passthrough_task, "pt_to_host", PASSTHROUGH_TASK_STACK_SIZE,
+                        const_cast<PassthroughRoute *>(&PASSTHROUGH_TO_HOST_ROUTE),
+                        PASSTHROUGH_TASK_PRIORITY, nullptr) == pdPASS) {
+            passthrough_running_tasks |= PASSTHROUGH_TO_HOST_DONE;
+        } else {
+            err = ESP_ERR_NO_MEM;
+        }
+    }
+    if (err != ESP_OK) {
+        stop_passthrough_tasks();
+    }
+    xSemaphoreGive(bus_mutex);
+    return err;
+}
+
+esp_err_t stop_passthrough(void)
+{
+    ESP_RETURN_ON_FALSE(bus_mutex && passthrough_events, ESP_ERR_INVALID_STATE, TAG,
+                        "Servo bus not initialized");
+
+    xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    if (!passthrough_active) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+    const esp_err_t err = stop_passthrough_tasks();
+    if (err != ESP_OK) {
+        xSemaphoreGive(bus_mutex);
+        return err;
+    }
+    uart_wait_tx_done(board::SERVO_UART_PORT, pdMS_TO_TICKS(PASSTHROUGH_STOP_TIMEOUT_MS));
+    uart_flush_input(board::SERVO_UART_PORT);
+    reset_bus_metrics_baseline_locked();
+    passthrough_active = false;
+    xSemaphoreGive(bus_mutex);
+
+    // The host may have changed IDs or settings while it owned the bus.
+    xTaskNotify(telemetry_task_handle, TELEMETRY_TASK_NOTIFY_RESCAN, eSetBits);
+    ESP_LOGI(TAG, "Servo bus released from passthrough");
+    return ESP_OK;
+}
+
+bool is_passthrough_active(void)
+{
+    return passthrough_active;
 }
 
 }

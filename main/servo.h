@@ -4,6 +4,7 @@
 
 #include <array>
 #include <esp_err.h>
+#include <hal/uart_types.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -137,5 +138,15 @@ esp_err_t get_telemetry_intervals(TelemetryIntervals *intervals);
 esp_err_t set_telemetry_intervals(uint32_t idle_ms, uint32_t moving_ms);
 esp_err_t reset_telemetry_intervals(void);
 esp_err_t set_telemetry_update_callback(TelemetryUpdateCallback callback);
+
+/* Claim the servo bus for passthrough. Telemetry polling stops and all bus
+ * operations return ESP_ERR_NOT_ALLOWED until stop_passthrough() is called. */
+esp_err_t claim_passthrough(uint32_t *baud_rate);
+/* Forward raw bytes between the servo bus and host_port. Requires a claimed bus
+ * and an installed driver on host_port. Forwarded bytes feed the bus metrics. */
+esp_err_t start_passthrough_forwarding(uart_port_t host_port);
+/* Stop forwarding, release the bus and request a rescan. */
+esp_err_t stop_passthrough(void);
+bool is_passthrough_active(void);
 
 }

@@ -61,6 +61,7 @@ idf_component_register(
         "display.cpp"
         "idle_manager.cpp"
         "main.cpp"
+        "passthrough.cpp"
         "servo.cpp"
         "status_led.cpp"
         "web_server.cpp"

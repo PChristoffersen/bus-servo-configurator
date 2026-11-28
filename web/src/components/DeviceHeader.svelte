@@ -4,6 +4,7 @@
 
   export let activeView: DeviceView;
   export let connection: ConnectionState;
+  export let passthroughActive = false;
   export let onViewChange: (view: DeviceView) => void;
 </script>
 
@@ -19,7 +20,11 @@
     <button class:active={activeView === "status"} aria-pressed={activeView === "status"}
       onclick={() => onViewChange("status")}>Status</button>
     <button class:active={activeView === "servos"} aria-pressed={activeView === "servos"}
+      disabled={passthroughActive} title={passthroughActive ? "Unavailable while servo passthrough is active" : undefined}
       onclick={() => onViewChange("servos")}>Servos</button>
+    <button class:active={activeView === "passthrough"} class:passthrough-on={passthroughActive}
+      aria-pressed={activeView === "passthrough"}
+      onclick={() => onViewChange("passthrough")}>Passthrough</button>
     <button class:active={activeView === "settings"} aria-pressed={activeView === "settings"}
       onclick={() => onViewChange("settings")}>Settings</button>
   </nav>

@@ -94,6 +94,9 @@ h1 span { color: #75806f; font-weight: 450; }
   color: var(--acid);
 }
 
+.view-tabs button:disabled { cursor: not-allowed; opacity: 0.4; }
+.view-tabs button.passthrough-on:not(.active) { color: #2f6fb3; }
+
 .connection {
   gap: 8px;
   color: #777e74;
@@ -721,6 +724,23 @@ h2 {
 .form-message { flex-basis: 100%; margin: 0; color: #52642c; font-size: 12px; line-height: 1.5; }
 .notice { margin: 24px 0; font-size: 13px; }
 .notice.error { color: #a5412f; }
+.passthrough-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font: 11px/1 ui-monospace, "SFMono-Regular", Consolas, monospace;
+  text-transform: uppercase;
+}
+.passthrough-dot { width: 9px; height: 9px; border-radius: 50%; background: #b9beb3; }
+.passthrough-state.active { color: #2f6fb3; }
+.passthrough-state.active .passthrough-dot { background: #2f6fb3; box-shadow: 0 0 0 4px rgba(47, 111, 179, 0.16); }
+.passthrough-panel { max-width: 720px; padding-bottom: 32px; }
+.passthrough-description { margin: 0 0 16px; font-size: 14px; line-height: 1.6; }
+.passthrough-steps { margin: 0 0 22px; padding-left: 20px; color: var(--muted); font-size: 13px; line-height: 1.8; }
+.passthrough-caption { margin: 0 0 18px; }
+.passthrough-readings { grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--rule); }
+
 .settings-loading { margin: 30px 0; color: var(--muted); font-size: 13px; }
 
 .system-section {

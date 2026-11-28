@@ -3,6 +3,7 @@
   import type { ConnectionState, DeviceSettings, NetworkDraft } from "../lib/device-types";
 
   export let connection: ConnectionState;
+  export let passthroughActive = false;
 
   let settings: DeviceSettings | null = null;
   let networkDraft: NetworkDraft = {
@@ -403,21 +404,25 @@
         <form class="settings-form" onsubmit={saveServo}>
           <label class="field servo-baud-field">
             <span>Bus baud rate</span>
-            <select bind:value={servoBaudRateInput} required>
+            <select bind:value={servoBaudRateInput} required disabled={passthroughActive}>
               {#each settings.servo_baud_rates as baudRate}
                 <option value={String(baudRate)}>{baudRate.toLocaleString()} baud</option>
               {/each}
             </select>
           </label>
           <p class="field-caption">
-            Must match the servos' configured rate. Default: {settings.servo_baud_rate_default.toLocaleString()} baud.
+            {#if passthroughActive}
+              The baud rate cannot be changed while servo passthrough is active.
+            {:else}
+              Must match the servos' configured rate. Default: {settings.servo_baud_rate_default.toLocaleString()} baud.
+            {/if}
           </p>
           <div class="form-actions">
-            <button class="primary-button" type="submit" disabled={servoSaving || settingsLoading}>
+            <button class="primary-button" type="submit" disabled={servoSaving || settingsLoading || passthroughActive}>
               Save
             </button>
             <button class="text-button" type="button" onclick={() => void resetServo()}
-              disabled={servoSaving || !settings.servo_baud_rate_saved}>
+              disabled={servoSaving || !settings.servo_baud_rate_saved || passthroughActive}>
               Restore default
             </button>
             {#if servoMessage}<p class="form-message" role="status">{servoMessage}</p>{/if}
