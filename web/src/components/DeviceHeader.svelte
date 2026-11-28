@@ -18,6 +18,8 @@
   <nav class="view-tabs" aria-label="Device views">
     <button class:active={activeView === "status"} aria-pressed={activeView === "status"}
       onclick={() => onViewChange("status")}>Status</button>
+    <button class:active={activeView === "servos"} aria-pressed={activeView === "servos"}
+      onclick={() => onViewChange("servos")}>Servos</button>
     <button class:active={activeView === "settings"} aria-pressed={activeView === "settings"}
       onclick={() => onViewChange("settings")}>Settings</button>
   </nav>

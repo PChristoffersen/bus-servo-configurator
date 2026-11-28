@@ -1,5 +1,5 @@
 export type ConnectionState = "Connecting" | "Online" | "Offline" | "Invalid response";
-export type DeviceView = "status" | "settings";
+export type DeviceView = "status" | "servos" | "settings";
 
 export type ServoTelemetry = {
   id: number;
@@ -16,6 +16,24 @@ export type ServoTelemetry = {
   moving: boolean;
   telemetry_valid: boolean;
   telemetry_updated_at_ms: number;
+  ram_registers_hex: string;
+};
+
+export type RegisterValue = {
+  address: number;
+  value: number;
+};
+
+export type EepromRegistersMessage = {
+  type: "eeprom_registers";
+  servo_id: number;
+  registers: RegisterValue[];
+};
+
+export type EepromRegistersErrorMessage = {
+  type: "eeprom_registers_error";
+  servo_id: number;
+  message: string;
 };
 
 export type StatusMessage = {

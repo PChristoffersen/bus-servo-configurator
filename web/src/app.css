@@ -268,8 +268,19 @@ h2 {
 .servo-card-heading { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
 .servo-card-heading h4 { margin: 0; font-size: 15px; font-weight: 600; }
 .servo-card-heading p { margin: 5px 0 0; color: var(--muted); font-size: 11px; }
+.servo-card-actions { display: flex; align-items: center; gap: 9px; }
 .telemetry-indicator { color: #a34a37; font-size: 10px; white-space: nowrap; }
 .telemetry-indicator.telemetry-online { color: #52642c; }
+.servo-config-button {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--rule);
+  color: var(--muted);
+}
+.servo-config-button:hover { border-color: var(--ink); color: var(--ink); }
+.servo-config-button .material-icon { font-size: 17px; }
 
 .servo-values {
   display: grid;
@@ -280,6 +291,101 @@ h2 {
 
 .servo-values dt { color: var(--muted); font-size: 10px; }
 .servo-values dd { margin: 4px 0 0; color: #263228; font-size: 13px; font-variant-numeric: tabular-nums; }
+
+.servo-detail-heading {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  margin-bottom: 22px;
+}
+.servo-back-button { display: inline-flex; align-items: center; gap: 7px; }
+.servo-back-button .material-icon { font-size: 17px; }
+.servo-detail-heading .eyebrow { margin-bottom: 8px; color: #78856b; }
+.servo-detail-heading h2 { margin: 0; font-size: 30px; line-height: 1.1; }
+.servo-detail-tabs { width: max-content; margin-bottom: 16px; }
+.servo-detail-grid {
+  display: grid;
+  grid-template-columns: minmax(230px, 0.85fr) minmax(0, 1.15fr);
+  align-items: start;
+  gap: 12px;
+}
+.servo-control-placeholder {
+  min-height: 100%;
+  border: 1px solid var(--rule);
+  padding: 20px;
+  background: rgba(255, 255, 255, 0.42);
+}
+.servo-control-placeholder .eyebrow { margin-bottom: 8px; color: #78856b; }
+.servo-control-placeholder h3 { margin: 0; font-size: 18px; font-weight: 550; }
+.servo-control-placeholder p:last-child { margin: 10px 0 0; color: var(--muted); font-size: 12px; }
+
+.raw-register-panels {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  align-items: start;
+  gap: 12px;
+}
+.raw-register-panel {
+  min-width: 0;
+  border: 1px solid var(--rule);
+  padding: 18px;
+  background: rgba(255, 255, 255, 0.42);
+}
+.raw-register-panel-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.raw-register-panel-heading .eyebrow { margin-bottom: 6px; color: #78856b; }
+.raw-register-panel-heading h3 { margin: 0; font-size: 17px; font-weight: 550; }
+.register-freshness {
+  color: var(--muted);
+  font: 10px/1 ui-monospace, "SFMono-Regular", Consolas, monospace;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.register-freshness.register-live { color: #52642c; }
+.register-description, .register-message, .register-error {
+  margin: 12px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.register-description, .register-message { color: var(--muted); }
+.register-error { color: #a34a37; }
+.register-table-wrap {
+  overflow-x: auto;
+  margin-top: 14px;
+}
+.register-table {
+  width: 100%;
+  min-width: 460px;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+.register-table th, .register-table td {
+  border-bottom: 1px solid var(--rule);
+  padding: 8px 10px;
+  text-align: left;
+  white-space: nowrap;
+}
+.register-table thead th {
+  color: var(--muted);
+  font: 10px/1.3 ui-monospace, "SFMono-Regular", Consolas, monospace;
+  text-transform: uppercase;
+}
+.register-table tbody th {
+  color: var(--ink);
+  font-weight: 550;
+}
+.register-table .register-address, .register-table code, .register-decimal {
+  font: 11px/1.2 ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+.register-table .register-address { color: var(--muted); }
+.register-table code, .register-decimal { color: var(--ink); }
+.register-decimal { font-variant-numeric: tabular-nums; }
+.register-table code { white-space: pre; }
+.register-table tbody tr:hover { background: rgba(255, 255, 255, 0.38); }
 
 .footer {
   justify-content: space-between;
@@ -317,6 +423,13 @@ h2 {
 
 .text-button:hover:not(:disabled) { border-color: var(--ink); }
 .text-button:disabled, .primary-button:disabled { cursor: not-allowed; opacity: 0.55; }
+.register-refresh-button {
+  width: 38px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+}
+.register-refresh-button .material-icon { font-size: 17px; }
 
 .settings-layout {
   display: grid;
@@ -464,6 +577,8 @@ h2 {
   .servo-list-heading { align-items: flex-start; flex-direction: column; }
   .servo-list-actions { width: 100%; justify-content: space-between; }
   .servo-grid { grid-template-columns: 1fr; }
+  .servo-detail-heading { align-items: flex-start; flex-direction: column; gap: 16px; }
+  .servo-detail-grid { grid-template-columns: 1fr; }
   .reading, .reading:first-child {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;

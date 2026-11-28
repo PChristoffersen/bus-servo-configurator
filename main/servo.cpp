@@ -43,6 +43,9 @@ static constexpr uint32_t TELEMETRY_TASK_NOTIFY_ALL =
 static constexpr uint8_t SERVO_STATUS_START_ADDRESS = SMS_STS_TORQUE_ENABLE;
 static constexpr uint8_t SERVO_STATUS_READ_LENGTH =
     SMS_STS_PRESENT_CURRENT_H - SERVO_STATUS_START_ADDRESS + 1;
+static_assert(SERVO_STATUS_START_ADDRESS == RAM_REGISTER_START_ADDRESS);
+static_assert(SERVO_STATUS_READ_LENGTH == RAM_REGISTER_COUNT);
+static_assert(2 + 6 + 17 + 5 + 6 == EEPROM_REGISTER_COUNT);
 static constexpr size_t SYNC_READ_PACKET_OVERHEAD = 6;
 static constexpr size_t SYNC_READ_BUFFER_SIZE =
     MAX_DETECTED_SERVOS * (SERVO_STATUS_READ_LENGTH + SYNC_READ_PACKET_OVERHEAD);
@@ -341,6 +344,9 @@ static void poll_telemetry(void)
             continue;
         }
 
+        for (size_t reg = 0; reg < RAM_REGISTER_COUNT; reg++) {
+            state.ram_registers[reg] = response[reg];
+        }
         state.torque_enabled = response[SMS_STS_TORQUE_ENABLE - SERVO_STATUS_START_ADDRESS] != 0;
         state.position = decode_signed_register_word(response, SMS_STS_PRESENT_POSITION_L, 15);
         state.speed = decode_signed_register_word(response, SMS_STS_PRESENT_SPEED_L, 15);
@@ -666,6 +672,69 @@ esp_err_t get_states(ServoStateArray &states, size_t *count)
     states = detected_servos;
     *count = detected_servo_count;
     xSemaphoreGive(bus_mutex);
+    return ESP_OK;
+}
+
+esp_err_t read_eeprom_registers(uint8_t servo_id, EepromRegisterArray *registers)
+{
+    ESP_RETURN_ON_FALSE(registers, ESP_ERR_INVALID_ARG, TAG,
+                        "EEPROM register output is null");
+    ESP_RETURN_ON_FALSE(servo_id <= MAX_ID, ESP_ERR_INVALID_ARG, TAG,
+                        "Invalid servo ID for EEPROM register read");
+    ESP_RETURN_ON_FALSE(bus_mutex, ESP_ERR_INVALID_STATE, TAG,
+                        "Servo bus not initialized");
+
+    xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    bool servo_detected = false;
+    for (size_t i = 0; i < detected_servo_count; i++) {
+        if (detected_servos[i].id == servo_id) {
+            servo_detected = true;
+            break;
+        }
+    }
+    if (!servo_detected) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    uint8_t firmware_version[2] = {};
+    uint8_t servo_settings[6] = {};
+    uint8_t limits_and_tuning[17] = {};
+    uint8_t protection_and_resolution[5] = {};
+    uint8_t offset_and_mode[6] = {};
+    const bool read_succeeded =
+        bus.Read(servo_id, 0, firmware_version, 2) == 2 &&
+        bus.Read(servo_id, 3, servo_settings, 6) == 6 &&
+        bus.Read(servo_id, 9, limits_and_tuning, 17) == 17 &&
+        bus.Read(servo_id, 26, protection_and_resolution, 5) == 5 &&
+        bus.Read(servo_id, 31, offset_and_mode, 6) == 6;
+    const uint8_t protocol_error = bus.getLastError();
+    xSemaphoreGive(bus_mutex);
+    if (!read_succeeded) {
+        ESP_LOGW(TAG, "EEPROM register read failed for servo %u (protocol error %u)",
+                 static_cast<unsigned>(servo_id),
+                 static_cast<unsigned>(protocol_error));
+        return ESP_FAIL;
+    }
+
+    EepromRegisterArray result{};
+    size_t index = 0;
+    const auto append_block = [&result, &index](uint8_t start_address,
+                                                const uint8_t *values,
+                                                size_t length) {
+        for (size_t i = 0; i < length; i++) {
+            result[index++] = {
+                static_cast<uint8_t>(start_address + i),
+                values[i]
+            };
+        }
+    };
+    append_block(0, firmware_version, sizeof(firmware_version));
+    append_block(3, servo_settings, sizeof(servo_settings));
+    append_block(9, limits_and_tuning, sizeof(limits_and_tuning));
+    append_block(26, protection_and_resolution, sizeof(protection_and_resolution));
+    append_block(31, offset_and_mode, sizeof(offset_and_mode));
+    *registers = result;
     return ESP_OK;
 }
 

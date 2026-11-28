@@ -18,6 +18,11 @@ constexpr uint8_t MAX_ID { 253 };
 inline constexpr size_t MAX_DETECTED_SERVOS = CONFIG_SERVO_MAX_DETECTED_SERVOS;
 inline constexpr uint32_t MIN_TELEMETRY_POLL_INTERVAL_MS = 20;
 inline constexpr uint32_t MAX_TELEMETRY_POLL_INTERVAL_MS = 60000;
+inline constexpr uint8_t RAM_REGISTER_START_ADDRESS = 0x28;
+inline constexpr uint8_t RAM_REGISTER_END_ADDRESS = 0x46;
+inline constexpr size_t RAM_REGISTER_COUNT =
+    RAM_REGISTER_END_ADDRESS - RAM_REGISTER_START_ADDRESS + 1;
+inline constexpr size_t EEPROM_REGISTER_COUNT = 36;
 inline constexpr uint32_t BAUD_RATES[] {
     1000000, 500000, 250000, 128000, 115200, 76800,
     57600, 38400, 19200, 14400, 9600, 4800
@@ -38,6 +43,12 @@ struct ServoState {
     bool moving;
     bool telemetry_valid;
     uint64_t telemetry_updated_at_ms;
+    std::array<uint8_t, RAM_REGISTER_COUNT> ram_registers;
+};
+
+struct EepromRegisterValue {
+    uint8_t address;
+    uint8_t value;
 };
 
 struct BusMetrics {
@@ -57,11 +68,13 @@ struct TelemetryIntervals {
 using TelemetryUpdateCallback = void (*)(void);
 
 using ServoStateArray = std::array<ServoState, MAX_DETECTED_SERVOS>;
+using EepromRegisterArray = std::array<EepromRegisterValue, EEPROM_REGISTER_COUNT>;
 
 /* Initialize the servo UART and attach the protocol driver. */
 esp_err_t init(void);
 esp_err_t scan(uint8_t first_id = MIN_ID, uint8_t last_id = MAX_ID);
 esp_err_t get_states(ServoStateArray &states, size_t *count);
+esp_err_t read_eeprom_registers(uint8_t servo_id, EepromRegisterArray *registers);
 esp_err_t get_bus_metrics(BusMetrics *metrics);
 esp_err_t request_rescan(void);
 esp_err_t get_baud_rate(uint32_t *baud_rate, bool *saved_in_nvs, uint32_t *default_baud_rate);

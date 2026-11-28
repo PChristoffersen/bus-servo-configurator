@@ -1,17 +1,68 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import DeviceHeader from "./components/DeviceHeader.svelte";
+  import ServoDetailView from "./components/ServoDetailView.svelte";
+  import ServosView from "./components/ServosView.svelte";
   import SettingsView from "./components/SettingsView.svelte";
   import StatusView from "./components/StatusView.svelte";
-  import type { ConnectionState, DeviceView, ServoTelemetry, StatusMessage } from "./lib/device-types";
+  import type {
+    ConnectionState,
+    DeviceView,
+    EepromRegistersErrorMessage,
+    EepromRegistersMessage,
+    RegisterValue,
+    ServoTelemetry,
+    StatusMessage
+  } from "./lib/device-types";
 
-  function viewFromPath(pathname: string): DeviceView {
-    return pathname === "/settings" ? "settings" : "status";
+  type ServoDetailViewMode = "telemetry" | "registers";
+  type Route = {
+    view: DeviceView;
+    servoId: number | null;
+    servoDetailView: ServoDetailViewMode;
+    path: string;
+  };
+  type EepromReadState = {
+    servoId: number;
+    registers: RegisterValue[] | null;
+    loading: boolean;
+    error: string | null;
+  };
+
+  const RAM_REGISTER_HEX_LENGTH = (0x46 - 0x28 + 1) * 2;
+  const EEPROM_REGISTER_BYTE_COUNT = 36;
+
+  function routeFromPath(pathname: string): Route {
+    if (pathname === "/settings") {
+      return { view: "settings", servoId: null, servoDetailView: "telemetry", path: "/settings" };
+    }
+    if (pathname === "/servos" || pathname === "/servos/") {
+      return { view: "servos", servoId: null, servoDetailView: "telemetry", path: "/servos" };
+    }
+
+    const servoMatch = pathname.match(/^\/servos\/(\d+)(?:\/(registers))?\/?$/);
+    if (servoMatch) {
+      const servoId = Number(servoMatch[1]);
+      if (Number.isInteger(servoId) && servoId >= 0 && servoId <= 253) {
+        const servoDetailView = servoMatch[2] === "registers" ? "registers" : "telemetry";
+        const detailPath = servoDetailView === "registers" ? "/registers" : "";
+        return {
+          view: "servos",
+          servoId,
+          servoDetailView,
+          path: `/servos/${servoId}${detailPath}`
+        };
+      }
+    }
+    return { view: "status", servoId: null, servoDetailView: "telemetry", path: "/" };
   }
 
-  let activeView: DeviceView = typeof window === "undefined"
-    ? "status"
-    : viewFromPath(window.location.pathname);
+  const initialRoute = typeof window === "undefined"
+    ? { view: "status" as DeviceView, servoId: null, servoDetailView: "telemetry" as ServoDetailViewMode }
+    : routeFromPath(window.location.pathname);
+  let activeView: DeviceView = initialRoute.view;
+  let selectedServoId: number | null = initialRoute.servoId;
+  let selectedServoDetailView: ServoDetailViewMode = initialRoute.servoDetailView;
   let settingsMounted = activeView === "settings";
   let connection: ConnectionState = "Connecting";
   let uptimeMs: number | null = null;
@@ -20,6 +71,7 @@
   let busUtilizationPercent: number | null = null;
   let responseMs: number | null = null;
   let servos: ServoTelemetry[] = [];
+  let eepromReadState: EepromReadState | null = null;
   let socket: WebSocket | undefined;
 
   function isServoTelemetry(value: unknown): value is ServoTelemetry {
@@ -38,28 +90,61 @@
       typeof servo.torque_enabled === "boolean" &&
       typeof servo.moving === "boolean" &&
       typeof servo.telemetry_valid === "boolean" &&
-      typeof servo.telemetry_updated_at_ms === "number";
+      typeof servo.telemetry_updated_at_ms === "number" &&
+      typeof servo.ram_registers_hex === "string" &&
+      servo.ram_registers_hex.length === RAM_REGISTER_HEX_LENGTH &&
+      /^[0-9A-F]+$/.test(servo.ram_registers_hex);
   }
 
-  function setView(view: DeviceView) {
+  function setView(
+    view: DeviceView,
+    servoId: number | null = null,
+    servoDetailView: ServoDetailViewMode = "telemetry"
+  ) {
     activeView = view;
+    selectedServoId = view === "servos" ? servoId : null;
+    selectedServoDetailView = view === "servos" && servoId !== null
+      ? servoDetailView
+      : "telemetry";
     if (view === "settings") settingsMounted = true;
   }
 
   function openView(view: DeviceView) {
-    const path = view === "settings" ? "/settings" : "/";
+    const path = view === "settings" ? "/settings" : view === "servos" ? "/servos" : "/";
     if (window.location.pathname !== path) {
       window.history.pushState(null, "", path);
     }
     setView(view);
   }
 
-  function syncViewFromPath() {
-    const { pathname } = window.location;
-    if (pathname !== "/" && pathname !== "/settings") {
-      window.history.replaceState(null, "", "/");
+  function openServoConfig(servoId: number) {
+    const path = `/servos/${servoId}`;
+    if (window.location.pathname !== path) {
+      window.history.pushState(null, "", path);
     }
-    setView(viewFromPath(pathname));
+    setView("servos", servoId);
+  }
+
+  function openServoDetailView(servoId: number, detailView: ServoDetailViewMode) {
+    const path = detailView === "registers"
+      ? `/servos/${servoId}/registers`
+      : `/servos/${servoId}`;
+    if (window.location.pathname !== path) {
+      window.history.pushState(null, "", path);
+    }
+    setView("servos", servoId, detailView);
+  }
+
+  function openServos() {
+    openView("servos");
+  }
+
+  function syncViewFromPath() {
+    const route = routeFromPath(window.location.pathname);
+    if (window.location.pathname !== route.path) {
+      window.history.replaceState(null, "", route.path);
+    }
+    setView(route.view, route.servoId, route.servoDetailView);
   }
 
   function isStatusMessage(value: unknown): value is StatusMessage {
@@ -79,10 +164,68 @@
       (value as Record<string, unknown>).type === "pong";
   }
 
+  function isEepromRegisterValue(value: unknown): value is RegisterValue {
+    if (typeof value !== "object" || value === null) return false;
+    const register = value as Record<string, unknown>;
+    return typeof register.address === "number" &&
+      Number.isInteger(register.address) &&
+      register.address >= 0 &&
+      register.address <= 255 &&
+      typeof register.value === "number" &&
+      Number.isInteger(register.value) &&
+      register.value >= 0 &&
+      register.value <= 255;
+  }
+
+  function isEepromRegistersMessage(value: unknown): value is EepromRegistersMessage {
+    if (typeof value !== "object" || value === null) return false;
+    const message = value as Record<string, unknown>;
+    return message.type === "eeprom_registers" &&
+      typeof message.servo_id === "number" &&
+      Number.isInteger(message.servo_id) &&
+      message.servo_id >= 0 &&
+      message.servo_id <= 253 &&
+      Array.isArray(message.registers) &&
+      message.registers.length === EEPROM_REGISTER_BYTE_COUNT &&
+      message.registers.every(isEepromRegisterValue);
+  }
+
+  function isEepromRegistersErrorMessage(value: unknown): value is EepromRegistersErrorMessage {
+    if (typeof value !== "object" || value === null) return false;
+    const message = value as Record<string, unknown>;
+    return message.type === "eeprom_registers_error" &&
+      typeof message.servo_id === "number" &&
+      Number.isInteger(message.servo_id) &&
+      message.servo_id >= 0 &&
+      message.servo_id <= 253 &&
+      typeof message.message === "string";
+  }
+
   function requestRescan() {
     if (socket?.readyState === WebSocket.OPEN) {
       socket.send("rescan");
     }
+  }
+
+  function requestEepromRegisters(servoId: number) {
+    const previousRead = eepromReadState?.servoId === servoId ? eepromReadState : null;
+    if (socket?.readyState !== WebSocket.OPEN) {
+      eepromReadState = {
+        servoId,
+        registers: previousRead?.registers ?? null,
+        loading: false,
+        error: "The device is offline. Reconnect before reading EEPROM registers."
+      };
+      return;
+    }
+
+    eepromReadState = {
+      servoId,
+      registers: previousRead?.registers ?? null,
+      loading: true,
+      error: null
+    };
+    socket.send(`eeprom:${servoId}`);
   }
 
   onMount(() => {
@@ -136,6 +279,26 @@
             }
             return;
           }
+          if (isEepromRegistersMessage(message)) {
+            if (eepromReadState?.servoId !== message.servo_id) return;
+            eepromReadState = {
+              servoId: message.servo_id,
+              registers: message.registers,
+              loading: false,
+              error: null
+            };
+            return;
+          }
+          if (isEepromRegistersErrorMessage(message)) {
+            if (eepromReadState?.servoId !== message.servo_id) return;
+            eepromReadState = {
+              servoId: message.servo_id,
+              registers: eepromReadState.registers,
+              loading: false,
+              error: message.message
+            };
+            return;
+          }
           if (!isStatusMessage(message)) return;
           uptimeMs = message.uptime_ms;
           busRxBytesPerSecond = message.bus_rx_bytes_per_second;
@@ -150,6 +313,13 @@
       currentSocket.addEventListener("close", () => {
         window.clearInterval(pingTimer);
         pingPending = false;
+        if (eepromReadState?.loading) {
+          eepromReadState = {
+            ...eepromReadState,
+            loading: false,
+            error: "The connection closed before the EEPROM read completed."
+          };
+        }
         connection = "Offline";
         if (active) reconnectTimer = window.setTimeout(connect, 1500);
       });
@@ -178,6 +348,29 @@
 
   {#if activeView === "status"}
     <StatusView {uptimeMs} {busRxBytesPerSecond} {busTxBytesPerSecond} {busUtilizationPercent} {responseMs} {servos} {connection} onRescan={requestRescan} />
+  {/if}
+
+  {#if activeView === "servos"}
+    {#if selectedServoId === null}
+      <ServosView {servos} {connection} onRescan={requestRescan} onOpenServo={openServoConfig} />
+    {:else}
+      <ServoDetailView
+        servoId={selectedServoId}
+        servo={servos.find((item) => item.id === selectedServoId)}
+        detailView={selectedServoDetailView}
+        onDetailViewChange={(view) => {
+          if (selectedServoId !== null) openServoDetailView(selectedServoId, view);
+        }}
+        onBack={openServos}
+        {connection}
+        eepromRegisters={eepromReadState?.servoId === selectedServoId
+          ? eepromReadState.registers
+          : null}
+        eepromLoading={eepromReadState?.servoId === selectedServoId && eepromReadState.loading}
+        eepromError={eepromReadState?.servoId === selectedServoId ? eepromReadState.error : null}
+        onRefreshEeprom={requestEepromRegisters}
+      />
+    {/if}
   {/if}
 
   {#if settingsMounted}

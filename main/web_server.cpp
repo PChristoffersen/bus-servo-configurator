@@ -72,6 +72,12 @@ static bool add_servo_state(cJSON *array, const servo::ServoState &state)
         return false;
     }
 
+    char ram_registers_hex[servo::RAM_REGISTER_COUNT * 2 + 1] = {};
+    for (size_t i = 0; i < servo::RAM_REGISTER_COUNT; i++) {
+        snprintf(&ram_registers_hex[i * 2], sizeof(ram_registers_hex) - i * 2,
+                 "%02X", static_cast<unsigned>(state.ram_registers[i]));
+    }
+
     if (!cJSON_AddNumberToObject(item, "id", state.id) ||
         !cJSON_AddNumberToObject(item, "model_l", state.model_l) ||
         !cJSON_AddNumberToObject(item, "model_h", state.model_h) ||
@@ -86,7 +92,8 @@ static bool add_servo_state(cJSON *array, const servo::ServoState &state)
         !cJSON_AddBoolToObject(item, "moving", state.moving) ||
         !cJSON_AddBoolToObject(item, "telemetry_valid", state.telemetry_valid) ||
         !cJSON_AddNumberToObject(item, "telemetry_updated_at_ms",
-                                 static_cast<double>(state.telemetry_updated_at_ms))) {
+                                 static_cast<double>(state.telemetry_updated_at_ms)) ||
+        !cJSON_AddStringToObject(item, "ram_registers_hex", ram_registers_hex)) {
         cJSON_Delete(item);
         return false;
     }
@@ -175,6 +182,72 @@ static esp_err_t send_status_frame(httpd_req_t *request)
     frame.payload = reinterpret_cast<uint8_t *>(payload);
     frame.len = payload_len;
     err = httpd_ws_send_frame(request, &frame);
+    cJSON_free(payload);
+    return err;
+}
+
+static esp_err_t send_eeprom_registers_frame(httpd_req_t *request, uint8_t servo_id)
+{
+    servo::EepromRegisterArray registers{};
+    const esp_err_t read_err = servo::read_eeprom_registers(servo_id, &registers);
+    cJSON *root = cJSON_CreateObject();
+    if (!root) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    const bool read_succeeded = read_err == ESP_OK;
+    const char *type = read_succeeded ? "eeprom_registers" : "eeprom_registers_error";
+    if (!cJSON_AddStringToObject(root, "type", type) ||
+        !cJSON_AddNumberToObject(root, "servo_id", servo_id)) {
+        cJSON_Delete(root);
+        return ESP_ERR_NO_MEM;
+    }
+
+    if (read_succeeded) {
+        cJSON *register_list = cJSON_CreateArray();
+        if (!register_list) {
+            cJSON_Delete(root);
+            return ESP_ERR_NO_MEM;
+        }
+        for (const servo::EepromRegisterValue &reg : registers) {
+            cJSON *register_item = cJSON_CreateObject();
+            if (!register_item ||
+                !cJSON_AddNumberToObject(register_item, "address", reg.address) ||
+                !cJSON_AddNumberToObject(register_item, "value", reg.value) ||
+                !cJSON_AddItemToArray(register_list, register_item)) {
+                cJSON_Delete(register_item);
+                cJSON_Delete(register_list);
+                cJSON_Delete(root);
+                return ESP_ERR_NO_MEM;
+            }
+        }
+        if (!cJSON_AddItemToObject(root, "registers", register_list)) {
+            cJSON_Delete(register_list);
+            cJSON_Delete(root);
+            return ESP_ERR_NO_MEM;
+        }
+    } else {
+        const char *message = read_err == ESP_ERR_NOT_FOUND
+            ? "Servo is no longer detected"
+            : "Unable to read EEPROM registers";
+        if (!cJSON_AddStringToObject(root, "message", message)) {
+            cJSON_Delete(root);
+            return ESP_ERR_NO_MEM;
+        }
+    }
+
+    char *payload = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!payload) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    httpd_ws_frame_t frame = {};
+    frame.type = HTTPD_WS_TYPE_TEXT;
+    frame.final = true;
+    frame.payload = reinterpret_cast<uint8_t *>(payload);
+    frame.len = strlen(payload);
+    const esp_err_t err = httpd_ws_send_frame(request, &frame);
     cJSON_free(payload);
     return err;
 }
@@ -631,6 +704,26 @@ static esp_err_t websocket_handler(httpd_req_t *request)
     if (strcmp(message, "ping") == 0) {
         return send_text_frame(request, "{\"type\":\"pong\"}");
     }
+    if (strncmp(message, "eeprom:", 7) == 0) {
+        const char *id_text = message + 7;
+        if (*id_text == '\0') {
+            return send_text_frame(request,
+                                   "{\"type\":\"error\",\"message\":\"invalid EEPROM request\"}");
+        }
+        unsigned int servo_id = 0;
+        for (const char *digit = id_text; *digit; digit++) {
+            if (*digit < '0' || *digit > '9') {
+                return send_text_frame(request,
+                                       "{\"type\":\"error\",\"message\":\"invalid EEPROM request\"}");
+            }
+            servo_id = servo_id * 10 + static_cast<unsigned int>(*digit - '0');
+            if (servo_id > servo::MAX_ID) {
+                return send_text_frame(request,
+                                       "{\"type\":\"error\",\"message\":\"invalid EEPROM request\"}");
+            }
+        }
+        return send_eeprom_registers_frame(request, static_cast<uint8_t>(servo_id));
+    }
     if (strcmp(message, "status") != 0) {
         return send_text_frame(request, "{\"type\":\"error\",\"message\":\"unsupported message\"}");
     }
@@ -644,8 +737,9 @@ static esp_err_t websocket_handler(httpd_req_t *request)
 esp_err_t start(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 9;
+    config.max_uri_handlers = 11;
     config.max_open_sockets = MAX_OPEN_SOCKETS;
+    config.uri_match_fn = httpd_uri_match_wildcard;
     config.lru_purge_enable = true;
 
     esp_err_t err = httpd_start(&server, &config);
@@ -673,6 +767,30 @@ esp_err_t start(void)
     err = httpd_register_uri_handler(server, &settings_page_uri);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Settings page route registration failed: %s", esp_err_to_name(err));
+        httpd_stop(server);
+        server = nullptr;
+        return err;
+    }
+
+    httpd_uri_t servos_page_uri = {};
+    servos_page_uri.uri = "/servos";
+    servos_page_uri.method = HTTP_GET;
+    servos_page_uri.handler = index_handler;
+    err = httpd_register_uri_handler(server, &servos_page_uri);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Servos page route registration failed: %s", esp_err_to_name(err));
+        httpd_stop(server);
+        server = nullptr;
+        return err;
+    }
+
+    httpd_uri_t servo_detail_page_uri = {};
+    servo_detail_page_uri.uri = "/servos/*";
+    servo_detail_page_uri.method = HTTP_GET;
+    servo_detail_page_uri.handler = index_handler;
+    err = httpd_register_uri_handler(server, &servo_detail_page_uri);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Servo detail route registration failed: %s", esp_err_to_name(err));
         httpd_stop(server);
         server = nullptr;
         return err;
