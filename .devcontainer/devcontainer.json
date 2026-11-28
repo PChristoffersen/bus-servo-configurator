@@ -6,6 +6,12 @@
       		"DOCKER_TAG": "v6.1.1"
     	}
 	},
+	"features": {
+		"ghcr.io/devcontainers/features/node:1": {
+			"version": "22"
+		}
+	},
+	"forwardPorts": [5173],
 	"customizations": {
 		"vscode": {
 			"settings": {
@@ -14,7 +20,8 @@
 			"extensions": [
 				"espressif.esp-idf-extension",
 				"espressif.esp-idf-web",
-				"ms-vscode.cpptools-extension-pack"
+				"ms-vscode.cpptools-extension-pack",
+				"svelte.svelte-vscode"
 			]
 		}
 	},

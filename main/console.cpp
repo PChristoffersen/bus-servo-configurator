@@ -284,7 +284,7 @@ nite time out. */
 #endif
 
 
-static void register_commands(void)
+static esp_err_t register_commands(void)
 {
     {
         constexpr esp_console_cmd_t cmd = {
@@ -296,7 +296,7 @@ static void register_commands(void)
             .func_w_context = nullptr,
             .context = nullptr,
         };
-        ESP_ERROR_CHECK( esp_console_cmd_register(&cmd) );
+        ESP_RETURN_ON_ERROR(esp_console_cmd_register(&cmd), TAG, "Failed to register restart command");
     }
     #if CONFIG_CONSOLE_DEBUG_COMMANDS
     {
@@ -309,7 +309,7 @@ static void register_commands(void)
             .func_w_context = nullptr,
             .context = nullptr,
         };
-        ESP_ERROR_CHECK( esp_console_cmd_register(&heap_cmd) );
+        ESP_RETURN_ON_ERROR(esp_console_cmd_register(&heap_cmd), TAG, "Failed to register heap command");
 
     }
     {
@@ -322,7 +322,7 @@ static void register_commands(void)
             .func_w_context = nullptr,
             .context = nullptr,
         };
-        ESP_ERROR_CHECK( esp_console_cmd_register(&cmd) );
+        ESP_RETURN_ON_ERROR(esp_console_cmd_register(&cmd), TAG, "Failed to register nvs_list command");
     }
     #endif
     {
@@ -335,7 +335,7 @@ static void register_commands(void)
             .func_w_context = nullptr,
             .context = nullptr,
         };
-        ESP_ERROR_CHECK( esp_console_cmd_register(&cmd) );
+        ESP_RETURN_ON_ERROR(esp_console_cmd_register(&cmd), TAG, "Failed to register nvs_erase command");
     }
     #if CONFIG_CONSOLE_DEBUG_COMMANDS
     {
@@ -348,17 +348,18 @@ static void register_commands(void)
             .func_w_context = nullptr,
             .context = nullptr,
         };
-        ESP_ERROR_CHECK( esp_console_cmd_register(&cmd) );
+        ESP_RETURN_ON_ERROR(esp_console_cmd_register(&cmd), TAG, "Failed to register tasks command");
     }
     #endif
 
+    return ESP_OK;
 }
 
  /* --------------------------------------------------------------------------------
  * Public
  * -------------------------------------------------------------------------------- */
 
-void init(void)
+esp_err_t init(void)
 {
     ESP_LOGI(TAG, "Console init");
     
@@ -367,23 +368,23 @@ void init(void)
     repl_config.max_cmdline_length = CONSOLE_MAX_COMMAND_LINE_LENGTH;
     repl_config.task_stack_size = 6*1024;
 
-    esp_console_register_help_command();
-    register_commands();
+    ESP_RETURN_ON_ERROR(esp_console_register_help_command(), TAG, "Failed to register console help command");
+    ESP_RETURN_ON_ERROR(register_commands(), TAG, "Console command registration failed");
 
     esp_console_dev_uart_config_t hw_config = ESP_CONSOLE_DEV_UART_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_console_new_repl_uart(&hw_config, &repl_config, &repl));
+    return esp_console_new_repl_uart(&hw_config, &repl_config, &repl);
 }
 
 
-void start(void)
+esp_err_t start(void)
 {
-    ESP_ERROR_CHECK(esp_console_start_repl(repl));
+    return esp_console_start_repl(repl);
 }
 
 
-void stop(void)
+esp_err_t stop(void)
 {
-    ESP_ERROR_CHECK(esp_console_stop_repl(repl));
+    return esp_console_stop_repl(repl);
 }
 
 }

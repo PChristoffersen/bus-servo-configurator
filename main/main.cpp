@@ -11,19 +11,21 @@
 #include "display.h"
 #include "status_led.h"
 #include "wifi.h"
+#include "web_server.h"
 
 extern "C" void app_main(void)
 {
 
-    board::init();
+    ESP_ERROR_CHECK(board::init());
     ESP_ERROR_CHECK(display::init());
     ESP_ERROR_CHECK(status_led::init());
-    wifi::init();
-    console::init();
+    ESP_ERROR_CHECK(wifi::init());
+    ESP_ERROR_CHECK(web_server::start());
+    ESP_ERROR_CHECK(console::init());
 
-    vTaskDelay(pdMS_TO_TICKS(2000));
+    vTaskDelay(pdMS_TO_TICKS(4000));
 
-    console::start();
+    ESP_ERROR_CHECK(console::start());
 
     vTaskDelete(nullptr);
 }

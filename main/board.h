@@ -1,5 +1,6 @@
 #pragma once
 
+#include <esp_err.h>
 #include <stdint.h>
 #include <soc/gpio_num.h>
 #include <hal/spi_types.h>
@@ -19,6 +20,6 @@ constexpr gpio_num_t SERVO_TX_PIN   { GPIO_NUM_19 };
 
 
 
-void init(void);
+esp_err_t init(void);
 
 }

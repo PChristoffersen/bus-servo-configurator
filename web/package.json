@@ -1,0 +1,22 @@
+{
+  "name": "ftservo-tester-web",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "dev": "vite --host 0.0.0.0",
+    "dev:mock": "concurrently --kill-others --names mock,vite \"node dev/mock-websocket.js\" \"vite --host 0.0.0.0\""
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^5.0.0",
+    "concurrently": "^9.0.0",
+    "svelte": "^5.0.0",
+    "svelte-check": "^4.0.0",
+    "typescript": "^5.0.0",
+    "vite": "^6.0.0",
+    "vite-plugin-singlefile": "^2.0.0",
+    "ws": "^8.18.0"
+  }
+}

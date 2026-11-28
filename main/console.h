@@ -1,10 +1,12 @@
 #pragma once
 
+#include <esp_err.h>
+
 namespace console {
 
-void init(void);
+esp_err_t init(void);
 
-void start(void);
-void stop(void);
+esp_err_t start(void);
+esp_err_t stop(void);
 
 }

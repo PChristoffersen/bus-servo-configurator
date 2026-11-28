@@ -1,7 +1,9 @@
 #pragma once
 
+#include <esp_err.h>
+
 namespace wifi {
 
-void init(void);
+esp_err_t init(void);
 
 }

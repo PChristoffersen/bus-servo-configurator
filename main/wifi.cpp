@@ -479,7 +479,7 @@ static int set_mdns_hostname(int argc, char **argv)
     return 0;
 }
 
-static void register_commands(void)
+static esp_err_t register_commands(void)
 {
     constexpr esp_console_cmd_t mode_cmd = {
         .command = "wifi_mode",
@@ -490,7 +490,7 @@ static void register_commands(void)
         .func_w_context = nullptr,
         .context = nullptr,
     };
-    ESP_ERROR_CHECK(esp_console_cmd_register(&mode_cmd));
+    ESP_RETURN_ON_ERROR(esp_console_cmd_register(&mode_cmd), TAG, "Failed to register wifi_mode command");
 
     constexpr esp_console_cmd_t credentials_cmd = {
         .command = "wifi_credentials",
@@ -501,7 +501,7 @@ static void register_commands(void)
         .func_w_context = nullptr,
         .context = nullptr,
     };
-    ESP_ERROR_CHECK(esp_console_cmd_register(&credentials_cmd));
+    ESP_RETURN_ON_ERROR(esp_console_cmd_register(&credentials_cmd), TAG, "Failed to register wifi_credentials command");
 
     constexpr esp_console_cmd_t subnet_cmd = {
         .command = "wifi_ap_subnet",
@@ -512,7 +512,7 @@ static void register_commands(void)
         .func_w_context = nullptr,
         .context = nullptr,
     };
-    ESP_ERROR_CHECK(esp_console_cmd_register(&subnet_cmd));
+    ESP_RETURN_ON_ERROR(esp_console_cmd_register(&subnet_cmd), TAG, "Failed to register wifi_ap_subnet command");
 
     constexpr esp_console_cmd_t hostname_cmd = {
         .command = "wifi_hostname",
@@ -523,23 +523,24 @@ static void register_commands(void)
         .func_w_context = nullptr,
         .context = nullptr,
     };
-    ESP_ERROR_CHECK(esp_console_cmd_register(&hostname_cmd));
+    ESP_RETURN_ON_ERROR(esp_console_cmd_register(&hostname_cmd), TAG, "Failed to register wifi_hostname command");
+    return ESP_OK;
 }
 
  /* --------------------------------------------------------------------------------
  * Public
  * -------------------------------------------------------------------------------- */
 
-void init(void)
+esp_err_t init(void)
 {
-    register_commands();
+    ESP_RETURN_ON_ERROR(register_commands(), TAG, "Wi-Fi command registration failed");
     const esp_err_t err = init_wifi();
     if (err == ESP_ERR_NVS_NOT_FOUND) {
         ESP_LOGW(TAG, "Wi-Fi settings are incomplete; Wi-Fi is disabled until configured from the console");
         show_wifi_status("Wi-Fi: Not configured", status_led::WifiStatus::Error);
-        return;
+        return ESP_OK;
     }
-    ESP_ERROR_CHECK(err);
+    return err;
 }
 
 }
