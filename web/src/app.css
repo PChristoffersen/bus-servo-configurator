@@ -196,7 +196,7 @@ h2 {
 
 .readings {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   padding: 28px 0 40px;
 }
 
@@ -210,6 +210,8 @@ h2 {
 .reading:first-child { padding-left: 0; border-left: 0; }
 .reading:nth-child(2) { animation-delay: 80ms; }
 .reading:nth-child(3) { animation-delay: 160ms; }
+.reading:nth-child(4) { animation-delay: 240ms; }
+.reading:nth-child(5) { animation-delay: 320ms; }
 
 .reading-label {
   gap: 9px;
@@ -231,6 +233,53 @@ h2 {
 }
 
 .reading-note { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
+
+.servo-telemetry {
+  border-top: 1px solid var(--rule);
+  padding: 28px 0 36px;
+}
+
+.servo-list-heading {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 20px;
+  margin-bottom: 18px;
+}
+
+.servo-list-heading .eyebrow { margin-bottom: 8px; color: #78856b; }
+.servo-list-heading h3 { margin: 0; font-size: 22px; font-weight: 550; }
+.servo-list-actions { display: flex; align-items: center; gap: 14px; color: var(--muted); font-size: 11px; }
+.servo-empty { margin: 0; color: var(--muted); font-size: 13px; }
+
+.servo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 12px;
+}
+
+.servo-card {
+  min-width: 0;
+  border: 1px solid var(--rule);
+  padding: 16px;
+  background: rgba(255, 255, 255, 0.42);
+}
+
+.servo-card-heading { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
+.servo-card-heading h4 { margin: 0; font-size: 15px; font-weight: 600; }
+.servo-card-heading p { margin: 5px 0 0; color: var(--muted); font-size: 11px; }
+.telemetry-indicator { color: #a34a37; font-size: 10px; white-space: nowrap; }
+.telemetry-indicator.telemetry-online { color: #52642c; }
+
+.servo-values {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 13px 10px;
+  margin: 18px 0 0;
+}
+
+.servo-values dt { color: var(--muted); font-size: 10px; }
+.servo-values dd { margin: 4px 0 0; color: #263228; font-size: 13px; font-variant-numeric: tabular-nums; }
 
 .footer {
   justify-content: space-between;
@@ -294,6 +343,7 @@ h2 {
 .section-heading h3 { margin: 0; font-size: 22px; font-weight: 550; }
 
 .settings-form { display: grid; gap: 18px; }
+.telemetry-settings-form { margin-top: 32px; }
 .mode-field { min-width: 0; margin: 0; border: 0; padding: 0; }
 .mode-field legend, .field > span:first-child {
   display: block;
@@ -399,6 +449,10 @@ h2 {
 @keyframes rise { from { opacity: 0; transform: translateY(9px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 
+@media (max-width: 900px) {
+  .readings { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
 @media (max-width: 680px) {
   .shell { width: min(100% - 36px, 520px); padding-top: 18px; }
   .intro { min-height: 300px; }
@@ -407,6 +461,9 @@ h2 {
   .summary { max-width: 260px; font-size: 13px; }
   .signal-art { right: -120px; opacity: 0.62; }
   .readings { grid-template-columns: 1fr; padding: 8px 0 28px; }
+  .servo-list-heading { align-items: flex-start; flex-direction: column; }
+  .servo-list-actions { width: 100%; justify-content: space-between; }
+  .servo-grid { grid-template-columns: 1fr; }
   .reading, .reading:first-child {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;

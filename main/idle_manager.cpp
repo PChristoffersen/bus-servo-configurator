@@ -1,13 +1,6 @@
 #include "idle_manager.h"
 
-#include <cerrno>
-#include <cinttypes>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-
 #include <sdkconfig.h>
-#include <esp_console.h>
 #include <esp_check.h>
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>
@@ -164,80 +157,6 @@ static void idle_task(void *)
 }
 
 /* --------------------------------------------------------------------------------
- * Commands
- * -------------------------------------------------------------------------------- */
-
-static int idle_timeout_command(int argc, char **argv)
-{
-    if (argc == 1) {
-        uint32_t seconds = 0;
-        uint32_t default_seconds = 0;
-        bool saved_in_nvs = false;
-        get_timeout(&seconds, &saved_in_nvs, &default_seconds);
-        printf("Idle timeout: %" PRIu32 " seconds (%s)\n", seconds,
-               saved_in_nvs ? "saved in NVS" : "configured default");
-        return 0;
-    }
-    if (argc != 2) {
-        printf("Usage: idle_timeout <seconds|default>\n");
-        return 1;
-    }
-
-    if (strcmp(argv[1], "default") == 0) {
-        const esp_err_t err = reset_timeout();
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to clear saved idle timeout: %s", esp_err_to_name(err));
-            return 1;
-        }
-        printf("Idle timeout restored to configured default: %d seconds\n", CONFIG_UI_IDLE_TIMEOUT_SECONDS);
-        return 0;
-    }
-
-    if (argv[1][0] == '\0') {
-        printf("Usage: idle_timeout <seconds|default>\n");
-        return 1;
-    }
-    for (const char *digit = argv[1]; *digit; ++digit) {
-        if (*digit < '0' || *digit > '9') {
-            printf("Idle timeout must be between 0 and %" PRIu32 " seconds\n", MAX_IDLE_TIMEOUT_SECONDS);
-            return 1;
-        }
-    }
-
-    errno = 0;
-    char *end = nullptr;
-    const unsigned long parsed_seconds = strtoul(argv[1], &end, 10);
-    if (errno == ERANGE || *end != '\0' || parsed_seconds > MAX_IDLE_TIMEOUT_SECONDS) {
-        printf("Idle timeout must be between 0 and %" PRIu32 " seconds\n", MAX_IDLE_TIMEOUT_SECONDS);
-        return 1;
-    }
-
-    const uint32_t seconds = static_cast<uint32_t>(parsed_seconds);
-    const esp_err_t err = set_timeout(seconds);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to save idle timeout: %s", esp_err_to_name(err));
-        return 1;
-    }
-    printf("Idle timeout saved: %" PRIu32 " seconds%s\n", seconds,
-           seconds == 0 ? " (disabled)" : "");
-    return 0;
-}
-
-static esp_err_t register_commands(void)
-{
-    constexpr esp_console_cmd_t timeout_cmd = {
-        .command = "idle_timeout",
-        .help = "Get or set the idle timeout in seconds; use 'default' to restore the configured default",
-        .hint = "<seconds|default>",
-        .func = &idle_timeout_command,
-        .argtable = nullptr,
-        .func_w_context = nullptr,
-        .context = nullptr,
-    };
-    return esp_console_cmd_register(&timeout_cmd);
-}
-
-/* --------------------------------------------------------------------------------
  * Public
  * -------------------------------------------------------------------------------- */
 
@@ -258,14 +177,6 @@ esp_err_t init(void)
         return ESP_ERR_NO_MEM;
     }
 
-    const esp_err_t err = register_commands();
-    if (err != ESP_OK) {
-        vTaskDelete(task_handle);
-        task_handle = nullptr;
-        vQueueDelete(timeout_queue);
-        timeout_queue = nullptr;
-        return err;
-    }
     return ESP_OK;
 }
 

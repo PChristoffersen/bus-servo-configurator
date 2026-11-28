@@ -17,14 +17,18 @@
   let idleTimeoutInput = "";
   let idleTimeoutDisabled = false;
   let servoBaudRateInput = "";
+  let telemetryIdleIntervalInput = "";
+  let telemetryMovingIntervalInput = "";
   let settingsLoading = true;
   let networkSaving = false;
   let displaySaving = false;
   let servoSaving = false;
+  let telemetrySaving = false;
   let settingsError = "";
   let networkMessage = "";
   let displayMessage = "";
   let servoMessage = "";
+  let telemetryMessage = "";
   let restartPending = false;
   let restartMessage = "";
   let restartMessageTimer: number | undefined;
@@ -86,6 +90,8 @@
       idleTimeoutDisabled = loaded.idle_timeout_seconds === 0;
       idleTimeoutInput = String(loaded.idle_timeout_seconds || loaded.idle_timeout_default_seconds || "");
       servoBaudRateInput = String(loaded.servo_baud_rate);
+      telemetryIdleIntervalInput = String(loaded.servo_telemetry_idle_interval_ms);
+      telemetryMovingIntervalInput = String(loaded.servo_telemetry_moving_interval_ms);
     } catch (error) {
       settingsError = error instanceof Error ? error.message : "Unable to load device settings.";
     } finally {
@@ -218,6 +224,61 @@
       servoMessage = error instanceof Error ? error.message : "Unable to restore the configured baud rate.";
     } finally {
       servoSaving = false;
+    }
+  }
+
+  async function saveTelemetry(event: SubmitEvent) {
+    event.preventDefault();
+    telemetrySaving = true;
+    telemetryMessage = "";
+    const idleInterval = Number(telemetryIdleIntervalInput);
+    const movingInterval = Number(telemetryMovingIntervalInput);
+    try {
+      const response = await fetch("/api/settings/servo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          servo_telemetry_idle_interval_ms: idleInterval,
+          servo_telemetry_moving_interval_ms: movingInterval
+        })
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || "Unable to save telemetry intervals.");
+      if (settings) {
+        settings.servo_telemetry_idle_interval_ms = idleInterval;
+        settings.servo_telemetry_moving_interval_ms = movingInterval;
+        settings.servo_telemetry_intervals_saved = true;
+      }
+      telemetryMessage = "Telemetry intervals saved and applied.";
+    } catch (error) {
+      telemetryMessage = error instanceof Error ? error.message : "Unable to save telemetry intervals.";
+    } finally {
+      telemetrySaving = false;
+    }
+  }
+
+  async function resetTelemetry() {
+    if (!settings) return;
+    telemetrySaving = true;
+    telemetryMessage = "";
+    try {
+      const response = await fetch("/api/settings/servo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ use_telemetry_defaults: true })
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || "Unable to restore telemetry defaults.");
+      telemetryIdleIntervalInput = String(settings.servo_telemetry_idle_interval_default_ms);
+      telemetryMovingIntervalInput = String(settings.servo_telemetry_moving_interval_default_ms);
+      settings.servo_telemetry_idle_interval_ms = settings.servo_telemetry_idle_interval_default_ms;
+      settings.servo_telemetry_moving_interval_ms = settings.servo_telemetry_moving_interval_default_ms;
+      settings.servo_telemetry_intervals_saved = false;
+      telemetryMessage = "Configured telemetry defaults restored.";
+    } catch (error) {
+      telemetryMessage = error instanceof Error ? error.message : "Unable to restore telemetry defaults.";
+    } finally {
+      telemetrySaving = false;
     }
   }
 
@@ -360,6 +421,38 @@
               Restore default
             </button>
             {#if servoMessage}<p class="form-message" role="status">{servoMessage}</p>{/if}
+          </div>
+        </form>
+        <form class="settings-form telemetry-settings-form" onsubmit={saveTelemetry}>
+          <p class="eyebrow">Telemetry polling</p>
+          <label class="field timeout-field">
+            <span>Idle interval</span>
+            <span class="number-input-wrap">
+              <input bind:value={telemetryIdleIntervalInput} type="number" min="20" max="60000" step="1" required />
+              <span>ms</span>
+            </span>
+          </label>
+          <label class="field timeout-field">
+            <span>Moving interval</span>
+            <span class="number-input-wrap">
+              <input bind:value={telemetryMovingIntervalInput} type="number" min="20" max="60000" step="1" required />
+              <span>ms</span>
+            </span>
+          </label>
+          <p class="field-caption">
+            Uses the moving interval while a servo is moving or telemetry is invalid. Moving interval must not exceed idle interval.
+            Defaults: {settings.servo_telemetry_idle_interval_default_ms} ms idle /
+            {settings.servo_telemetry_moving_interval_default_ms} ms moving.
+          </p>
+          <div class="form-actions">
+            <button class="primary-button" type="submit" disabled={telemetrySaving || settingsLoading}>
+              {telemetrySaving ? "Saving..." : "Save intervals"}
+            </button>
+            <button class="text-button" type="button" onclick={() => void resetTelemetry()}
+              disabled={telemetrySaving || !settings.servo_telemetry_intervals_saved}>
+              Restore defaults
+            </button>
+            {#if telemetryMessage}<p class="form-message" role="status">{telemetryMessage}</p>{/if}
           </div>
         </form>
       </section>

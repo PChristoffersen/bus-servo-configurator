@@ -1,5 +1,6 @@
 #include "SCSerial.h"
 
+#include <stddef.h>
 #include <esp_log.h>
 
 static const char *TAG = "SCSerial";
@@ -86,6 +87,7 @@ int SCSerial::readSCS(unsigned char *nDat, int nLen, unsigned long TimeOut)
 			break;
 		}
 		size += n;
+		rxByteCount += static_cast<uint64_t>(n);
 	}
 	return size;
 }
@@ -108,6 +110,7 @@ int SCSerial::readSCS(unsigned char *nDat, int nLen)
 			break;
 		}
 		size += n;
+		rxByteCount += static_cast<uint64_t>(n);
 	}
 	return size;
 }
@@ -117,7 +120,11 @@ int SCSerial::writeSCS(unsigned char *nDat, int nLen)
 	if (nDat == nullptr || uartPort >= UART_NUM_MAX) {
 		return 0;
 	}
-	return uart_write_bytes(uartPort, nDat, nLen);
+	const int written = uart_write_bytes(uartPort, nDat, nLen);
+	if (written > 0) {
+		txByteCount += static_cast<uint64_t>(written);
+	}
+	return written;
 }
 
 int SCSerial::writeSCS(unsigned char bDat)
@@ -125,12 +132,20 @@ int SCSerial::writeSCS(unsigned char bDat)
 	if (uartPort >= UART_NUM_MAX) {
 		return 0;
 	}
-	return uart_write_bytes(uartPort, &bDat, 1);
+	const int written = uart_write_bytes(uartPort, &bDat, 1);
+	if (written > 0) {
+		txByteCount += static_cast<uint64_t>(written);
+	}
+	return written;
 }
 
 void SCSerial::rFlushSCS()
 {
 	if (uartPort < UART_NUM_MAX) {
+		size_t buffered_bytes = 0;
+		if (uart_get_buffered_data_len(uartPort, &buffered_bytes) == ESP_OK) {
+			rxByteCount += buffered_bytes;
+		}
 		uart_flush_input(uartPort);
 	}
 }

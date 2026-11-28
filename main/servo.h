@@ -1,9 +1,11 @@
 #pragma once
 
+#include "sdkconfig.h"
+
+#include <array>
 #include <esp_err.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <vector>
 
 namespace servo {
 
@@ -13,23 +15,61 @@ namespace servo {
 
 constexpr uint8_t MIN_ID { 0 };
 constexpr uint8_t MAX_ID { 253 };
+inline constexpr size_t MAX_DETECTED_SERVOS = CONFIG_SERVO_MAX_DETECTED_SERVOS;
+inline constexpr uint32_t MIN_TELEMETRY_POLL_INTERVAL_MS = 20;
+inline constexpr uint32_t MAX_TELEMETRY_POLL_INTERVAL_MS = 60000;
 inline constexpr uint32_t BAUD_RATES[] {
     1000000, 500000, 250000, 128000, 115200, 76800,
     57600, 38400, 19200, 14400, 9600, 4800
 };
 
-struct ScanResult {
+struct ServoState {
     uint8_t id;
     uint8_t model_l;
     uint8_t model_h;
     bool model_valid;
+    int32_t position;
+    int32_t speed;
+    int32_t load;
+    int32_t current;
+    uint8_t voltage;
+    uint8_t temperature;
+    bool torque_enabled;
+    bool moving;
+    bool telemetry_valid;
+    uint64_t telemetry_updated_at_ms;
 };
+
+struct BusMetrics {
+    float utilization_percent;
+    float rx_bytes_per_second;
+    float tx_bytes_per_second;
+};
+
+struct TelemetryIntervals {
+    uint32_t idle_ms;
+    uint32_t moving_ms;
+    uint32_t idle_default_ms;
+    uint32_t moving_default_ms;
+    bool saved_in_nvs;
+};
+
+using TelemetryUpdateCallback = void (*)(void);
+
+using ServoStateArray = std::array<ServoState, MAX_DETECTED_SERVOS>;
 
 /* Initialize the servo UART and attach the protocol driver. */
 esp_err_t init(void);
-esp_err_t scan(std::vector<ScanResult> &results, uint8_t first_id = MIN_ID, uint8_t last_id = MAX_ID);
+esp_err_t scan(uint8_t first_id = MIN_ID, uint8_t last_id = MAX_ID);
+esp_err_t get_states(ServoStateArray &states, size_t *count);
+esp_err_t get_bus_metrics(BusMetrics *metrics);
+esp_err_t request_rescan(void);
 esp_err_t get_baud_rate(uint32_t *baud_rate, bool *saved_in_nvs, uint32_t *default_baud_rate);
 esp_err_t set_baud_rate(uint32_t baud_rate);
 esp_err_t reset_baud_rate(void);
+esp_err_t get_telemetry_intervals(TelemetryIntervals *intervals);
+esp_err_t set_telemetry_intervals(uint32_t idle_ms, uint32_t moving_ms);
+esp_err_t reset_telemetry_intervals(void);
+esp_err_t set_telemetry_update_callback(TelemetryUpdateCallback callback);
 
 }

@@ -9,6 +9,7 @@
 
 #include <driver/uart.h>
 #include <freertos/FreeRTOS.h>
+#include <stdint.h>
 
 #include "SCS.h"
 
@@ -28,6 +29,8 @@ public:
 
 	/* Attach to a UART port whose driver has already been installed and configured. */
 	void attach(uart_port_t port);
+	uint64_t getRxByteCount() const { return rxByteCount; }
+	uint64_t getTxByteCount() const { return txByteCount; }
 
 protected:
 	int writeSCS(unsigned char *nDat, int nLen) override;
@@ -40,4 +43,8 @@ protected:
 public:
 	unsigned long IOTimeOut; // Inter-byte read timeout in milliseconds
 	uart_port_t uartPort;
+
+private:
+	uint64_t rxByteCount = 0;
+	uint64_t txByteCount = 0;
 };

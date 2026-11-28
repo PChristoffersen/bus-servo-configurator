@@ -22,8 +22,11 @@ namespace web_server {
 static constexpr char TAG[] = "web_server";
 static constexpr size_t MAX_WS_MESSAGE_SIZE = 16;
 static constexpr size_t MAX_SETTINGS_BODY_SIZE = 1024;
+static constexpr size_t MAX_OPEN_SOCKETS = 4;
 static httpd_handle_t server = nullptr;
 static bool restart_scheduled = false;
+static portMUX_TYPE status_push_mux = portMUX_INITIALIZER_UNLOCKED;
+static bool status_push_work_pending = false;
 
 extern const uint8_t index_html_start[] asm("_binary_index_html_start");
 extern const uint8_t index_html_end[] asm("_binary_index_html_end");
@@ -60,6 +63,194 @@ static esp_err_t send_text_frame(httpd_req_t *request, const char *text)
     frame.payload = reinterpret_cast<uint8_t *>(const_cast<char *>(text));
     frame.len = strlen(text);
     return httpd_ws_send_frame(request, &frame);
+}
+
+static bool add_servo_state(cJSON *array, const servo::ServoState &state)
+{
+    cJSON *item = cJSON_CreateObject();
+    if (!item) {
+        return false;
+    }
+
+    if (!cJSON_AddNumberToObject(item, "id", state.id) ||
+        !cJSON_AddNumberToObject(item, "model_l", state.model_l) ||
+        !cJSON_AddNumberToObject(item, "model_h", state.model_h) ||
+        !cJSON_AddBoolToObject(item, "model_valid", state.model_valid) ||
+        !cJSON_AddNumberToObject(item, "position", state.position) ||
+        !cJSON_AddNumberToObject(item, "speed", state.speed) ||
+        !cJSON_AddNumberToObject(item, "load", state.load) ||
+        !cJSON_AddNumberToObject(item, "current", state.current) ||
+        !cJSON_AddNumberToObject(item, "voltage", state.voltage) ||
+        !cJSON_AddNumberToObject(item, "temperature", state.temperature) ||
+        !cJSON_AddBoolToObject(item, "torque_enabled", state.torque_enabled) ||
+        !cJSON_AddBoolToObject(item, "moving", state.moving) ||
+        !cJSON_AddBoolToObject(item, "telemetry_valid", state.telemetry_valid) ||
+        !cJSON_AddNumberToObject(item, "telemetry_updated_at_ms",
+                                 static_cast<double>(state.telemetry_updated_at_ms))) {
+        cJSON_Delete(item);
+        return false;
+    }
+
+    if (!cJSON_AddItemToArray(array, item)) {
+        cJSON_Delete(item);
+        return false;
+    }
+    return true;
+}
+
+static esp_err_t build_status_payload(char **payload_out, size_t *payload_len_out)
+{
+    if (!payload_out || !payload_len_out) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    *payload_out = nullptr;
+    *payload_len_out = 0;
+    servo::ServoStateArray servos{};
+    size_t servo_count = 0;
+    esp_err_t err = servo::get_states(servos, &servo_count);
+    if (err != ESP_OK) {
+        return err;
+    }
+    servo::BusMetrics bus_metrics{};
+    err = servo::get_bus_metrics(&bus_metrics);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    cJSON *root = cJSON_CreateObject();
+    if (!root) {
+        return ESP_ERR_NO_MEM;
+    }
+    if (!cJSON_AddStringToObject(root, "type", "status") ||
+        !cJSON_AddNumberToObject(root, "uptime_ms",
+                                 static_cast<double>(esp_timer_get_time() / 1000)) ||
+    !cJSON_AddNumberToObject(root, "bus_utilization_percent", bus_metrics.utilization_percent) ||
+    !cJSON_AddNumberToObject(root, "bus_rx_bytes_per_second", bus_metrics.rx_bytes_per_second) ||
+    !cJSON_AddNumberToObject(root, "bus_tx_bytes_per_second", bus_metrics.tx_bytes_per_second)) {
+        cJSON_Delete(root);
+        return ESP_ERR_NO_MEM;
+    }
+
+    cJSON *servo_list = cJSON_CreateArray();
+    if (!servo_list) {
+        cJSON_Delete(root);
+        return ESP_ERR_NO_MEM;
+    }
+    for (size_t i = 0; i < servo_count; i++) {
+        if (!add_servo_state(servo_list, servos[i])) {
+            cJSON_Delete(servo_list);
+            cJSON_Delete(root);
+            return ESP_ERR_NO_MEM;
+        }
+    }
+    if (!cJSON_AddItemToObject(root, "servos", servo_list)) {
+        cJSON_Delete(servo_list);
+        cJSON_Delete(root);
+        return ESP_ERR_NO_MEM;
+    }
+
+    char *payload = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!payload) {
+        return ESP_ERR_NO_MEM;
+    }
+    *payload_out = payload;
+    *payload_len_out = strlen(payload);
+    return ESP_OK;
+}
+
+static esp_err_t send_status_frame(httpd_req_t *request)
+{
+    char *payload = nullptr;
+    size_t payload_len = 0;
+    esp_err_t err = build_status_payload(&payload, &payload_len);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    httpd_ws_frame_t frame = {};
+    frame.type = HTTPD_WS_TYPE_TEXT;
+    frame.final = true;
+    frame.payload = reinterpret_cast<uint8_t *>(payload);
+    frame.len = payload_len;
+    err = httpd_ws_send_frame(request, &frame);
+    cJSON_free(payload);
+    return err;
+}
+
+static void send_status_update_work(void *)
+{
+    portENTER_CRITICAL(&status_push_mux);
+    status_push_work_pending = false;
+    portEXIT_CRITICAL(&status_push_mux);
+
+    int client_fds[MAX_OPEN_SOCKETS] = {};
+    size_t client_count = MAX_OPEN_SOCKETS;
+    esp_err_t err = httpd_get_client_list(server, &client_count, client_fds);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Unable to list WebSocket clients: %s", esp_err_to_name(err));
+        return;
+    }
+
+    bool has_websocket_client = false;
+    for (size_t i = 0; i < client_count; i++) {
+        if (httpd_ws_get_fd_info(server, client_fds[i]) == HTTPD_WS_CLIENT_WEBSOCKET) {
+            has_websocket_client = true;
+            break;
+        }
+    }
+    if (!has_websocket_client) {
+        return;
+    }
+
+    char *payload = nullptr;
+    size_t payload_len = 0;
+    err = build_status_payload(&payload, &payload_len);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Unable to build WebSocket status update: %s", esp_err_to_name(err));
+        return;
+    }
+
+    httpd_ws_frame_t frame = {};
+    frame.type = HTTPD_WS_TYPE_TEXT;
+    frame.final = true;
+    frame.payload = reinterpret_cast<uint8_t *>(payload);
+    frame.len = payload_len;
+    for (size_t i = 0; i < client_count; i++) {
+        if (httpd_ws_get_fd_info(server, client_fds[i]) != HTTPD_WS_CLIENT_WEBSOCKET) {
+            continue;
+        }
+        err = httpd_ws_send_frame_async(server, client_fds[i], &frame);
+        if (err != ESP_OK) {
+            ESP_LOGD(TAG, "WebSocket status send to fd %d failed: %s",
+                     client_fds[i], esp_err_to_name(err));
+        }
+    }
+    cJSON_free(payload);
+}
+
+static void queue_status_update(void)
+{
+    if (!server) {
+        return;
+    }
+
+    portENTER_CRITICAL(&status_push_mux);
+    const bool should_queue = !status_push_work_pending;
+    status_push_work_pending = true;
+    portEXIT_CRITICAL(&status_push_mux);
+    if (!should_queue) {
+        return;
+    }
+
+    const esp_err_t err = httpd_queue_work(server, send_status_update_work, nullptr);
+    if (err != ESP_OK) {
+        portENTER_CRITICAL(&status_push_mux);
+        status_push_work_pending = false;
+        portEXIT_CRITICAL(&status_push_mux);
+        ESP_LOGW(TAG, "Unable to queue WebSocket status update: %s", esp_err_to_name(err));
+    }
 }
 
 static esp_err_t send_json_response(httpd_req_t *request, cJSON *root)
@@ -154,6 +345,7 @@ static esp_err_t settings_get_handler(httpd_req_t *request)
     uint32_t servo_baud_rate = 0;
     uint32_t servo_baud_rate_default = 0;
     bool servo_baud_rate_saved = false;
+    servo::TelemetryIntervals telemetry_intervals{};
     esp_err_t err = wifi::get_settings(&wifi_settings);
     if (err == ESP_OK) {
         err = idle_manager::get_timeout(&idle_timeout_seconds, &idle_timeout_saved,
@@ -162,6 +354,9 @@ static esp_err_t settings_get_handler(httpd_req_t *request)
     if (err == ESP_OK) {
         err = servo::get_baud_rate(&servo_baud_rate, &servo_baud_rate_saved,
                                    &servo_baud_rate_default);
+    }
+    if (err == ESP_OK) {
+        err = servo::get_telemetry_intervals(&telemetry_intervals);
     }
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Cannot read settings: %s", esp_err_to_name(err));
@@ -185,6 +380,16 @@ static esp_err_t settings_get_handler(httpd_req_t *request)
     cJSON_AddNumberToObject(root, "servo_baud_rate", servo_baud_rate);
     cJSON_AddNumberToObject(root, "servo_baud_rate_default", servo_baud_rate_default);
     cJSON_AddBoolToObject(root, "servo_baud_rate_saved", servo_baud_rate_saved);
+    cJSON_AddNumberToObject(root, "servo_telemetry_idle_interval_ms",
+                             telemetry_intervals.idle_ms);
+    cJSON_AddNumberToObject(root, "servo_telemetry_idle_interval_default_ms",
+                             telemetry_intervals.idle_default_ms);
+    cJSON_AddNumberToObject(root, "servo_telemetry_moving_interval_ms",
+                             telemetry_intervals.moving_ms);
+    cJSON_AddNumberToObject(root, "servo_telemetry_moving_interval_default_ms",
+                             telemetry_intervals.moving_default_ms);
+    cJSON_AddBoolToObject(root, "servo_telemetry_intervals_saved",
+                          telemetry_intervals.saved_in_nvs);
 
     cJSON *baud_rates = cJSON_CreateArray();
     if (!baud_rates) {
@@ -300,7 +505,32 @@ static esp_err_t settings_servo_handler(httpd_req_t *request)
     }
 
     const cJSON *use_default = cJSON_GetObjectItemCaseSensitive(root, "use_default");
-    if (cJSON_IsTrue(use_default)) {
+    const cJSON *use_telemetry_defaults =
+        cJSON_GetObjectItemCaseSensitive(root, "use_telemetry_defaults");
+    const cJSON *idle_interval =
+        cJSON_GetObjectItemCaseSensitive(root, "servo_telemetry_idle_interval_ms");
+    const cJSON *moving_interval =
+        cJSON_GetObjectItemCaseSensitive(root, "servo_telemetry_moving_interval_ms");
+    const bool telemetry_request = cJSON_IsTrue(use_telemetry_defaults) ||
+                                   idle_interval || moving_interval;
+    if (cJSON_IsTrue(use_telemetry_defaults)) {
+        err = servo::reset_telemetry_intervals();
+    } else if (idle_interval || moving_interval) {
+        if (!cJSON_IsNumber(idle_interval) || !cJSON_IsNumber(moving_interval) ||
+            idle_interval->valuedouble < servo::MIN_TELEMETRY_POLL_INTERVAL_MS ||
+            idle_interval->valuedouble > servo::MAX_TELEMETRY_POLL_INTERVAL_MS ||
+            moving_interval->valuedouble < servo::MIN_TELEMETRY_POLL_INTERVAL_MS ||
+            moving_interval->valuedouble > servo::MAX_TELEMETRY_POLL_INTERVAL_MS ||
+            idle_interval->valuedouble != static_cast<uint32_t>(idle_interval->valuedouble) ||
+            moving_interval->valuedouble != static_cast<uint32_t>(moving_interval->valuedouble)) {
+            cJSON_Delete(root);
+            return send_api_error(request, "400 Bad Request",
+                                  "Telemetry intervals must be whole milliseconds from 20 to 60000");
+        }
+        err = servo::set_telemetry_intervals(
+            static_cast<uint32_t>(idle_interval->valuedouble),
+            static_cast<uint32_t>(moving_interval->valuedouble));
+    } else if (cJSON_IsTrue(use_default)) {
         err = servo::reset_baud_rate();
     } else {
         const cJSON *baud_rate = cJSON_GetObjectItemCaseSensitive(root, "servo_baud_rate");
@@ -315,9 +545,15 @@ static esp_err_t settings_servo_handler(httpd_req_t *request)
     cJSON_Delete(root);
     if (err != ESP_OK) {
         const bool invalid = err == ESP_ERR_INVALID_ARG;
-        ESP_LOGE(TAG, "Servo baud rate save failed: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "Servo setting save failed: %s", esp_err_to_name(err));
+        const char *invalid_message = telemetry_request
+            ? "Moving telemetry interval must not exceed the idle interval"
+            : "Unsupported servo baud rate";
+        const char *save_message = telemetry_request
+            ? "Unable to save telemetry intervals"
+            : "Unable to save servo baud rate";
         return send_api_error(request, invalid ? "400 Bad Request" : "500 Internal Server Error",
-                              invalid ? "Unsupported servo baud rate" : "Unable to save servo baud rate");
+                              invalid ? invalid_message : save_message);
     }
 
     cJSON *response = cJSON_CreateObject();
@@ -383,17 +619,22 @@ static esp_err_t websocket_handler(httpd_req_t *request)
     if (err != ESP_OK) {
         return err;
     }
+    if (strcmp(message, "rescan") == 0) {
+        err = servo::request_rescan();
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Servo rescan request failed: %s", esp_err_to_name(err));
+            return send_text_frame(request,
+                                   "{\"type\":\"error\",\"message\":\"rescan unavailable\"}");
+        }
+        return send_text_frame(request, "{\"type\":\"rescan\",\"accepted\":true}");
+    }
+    if (strcmp(message, "ping") == 0) {
+        return send_text_frame(request, "{\"type\":\"pong\"}");
+    }
     if (strcmp(message, "status") != 0) {
         return send_text_frame(request, "{\"type\":\"error\",\"message\":\"unsupported message\"}");
     }
-
-    char response[112] = {};
-    const uint64_t uptime_ms = static_cast<uint64_t>(esp_timer_get_time() / 1000);
-    const uint32_t free_heap_bytes = esp_get_free_heap_size();
-    snprintf(response, sizeof(response),
-             "{\"type\":\"status\",\"uptime_ms\":%" PRIu64 ",\"free_heap_bytes\":%" PRIu32 "}",
-             uptime_ms, free_heap_bytes);
-    return send_text_frame(request, response);
+    return send_status_frame(request);
 }
 
  /* --------------------------------------------------------------------------------
@@ -404,7 +645,7 @@ esp_err_t start(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.max_uri_handlers = 9;
-    config.max_open_sockets = 4;
+    config.max_open_sockets = MAX_OPEN_SOCKETS;
     config.lru_purge_enable = true;
 
     esp_err_t err = httpd_start(&server, &config);
@@ -517,6 +758,14 @@ esp_err_t start(void)
     err = httpd_register_uri_handler(server, &restart_uri);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Restart route registration failed: %s", esp_err_to_name(err));
+        httpd_stop(server);
+        server = nullptr;
+        return err;
+    }
+
+    err = servo::set_telemetry_update_callback(queue_status_update);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to register servo telemetry updates: %s", esp_err_to_name(err));
         httpd_stop(server);
         server = nullptr;
         return err;

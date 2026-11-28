@@ -1,10 +1,30 @@
 export type ConnectionState = "Connecting" | "Online" | "Offline" | "Invalid response";
 export type DeviceView = "status" | "settings";
 
+export type ServoTelemetry = {
+  id: number;
+  model_l: number;
+  model_h: number;
+  model_valid: boolean;
+  position: number;
+  speed: number;
+  load: number;
+  current: number;
+  voltage: number;
+  temperature: number;
+  torque_enabled: boolean;
+  moving: boolean;
+  telemetry_valid: boolean;
+  telemetry_updated_at_ms: number;
+};
+
 export type StatusMessage = {
   type: "status";
   uptime_ms: number;
-  free_heap_bytes: number;
+  bus_utilization_percent: number;
+  bus_rx_bytes_per_second: number;
+  bus_tx_bytes_per_second: number;
+  servos: ServoTelemetry[];
 };
 
 export type DeviceSettings = {
@@ -22,12 +42,20 @@ export type DeviceSettings = {
   servo_baud_rate_default: number;
   servo_baud_rate_saved: boolean;
   servo_baud_rates: number[];
+  servo_telemetry_idle_interval_ms: number;
+  servo_telemetry_idle_interval_default_ms: number;
+  servo_telemetry_moving_interval_ms: number;
+  servo_telemetry_moving_interval_default_ms: number;
+  servo_telemetry_intervals_saved: boolean;
 };
 
 export type NetworkDraft = Omit<DeviceSettings,
   "sta_password_configured" | "ap_password_configured" |
   "idle_timeout_seconds" | "idle_timeout_default_seconds" | "idle_timeout_saved" |
-  "servo_baud_rate" | "servo_baud_rate_default" | "servo_baud_rate_saved" | "servo_baud_rates"> & {
+  "servo_baud_rate" | "servo_baud_rate_default" | "servo_baud_rate_saved" | "servo_baud_rates" |
+  "servo_telemetry_idle_interval_ms" | "servo_telemetry_idle_interval_default_ms" |
+  "servo_telemetry_moving_interval_ms" | "servo_telemetry_moving_interval_default_ms" |
+  "servo_telemetry_intervals_saved"> & {
   sta_password: string;
   ap_password: string;
 };

@@ -26,6 +26,14 @@ endmenu
 
 menu "Servo bus"
 
+    config SERVO_MAX_DETECTED_SERVOS
+        int "Maximum number of detected servos"
+        range 1 254
+        default 24
+        help
+            Maximum number of servo states stored in the statically allocated
+            servo list.
+
     config SERVO_BAUD_RATE
         int "Servo bus baud rate"
         range 4800 1000000
@@ -34,6 +42,21 @@ menu "Servo bus"
             Default baud rate used when no servo baud rate is saved in NVS.
             Supported rates are 1000000, 500000, 250000, 128000, 115200,
             76800, 57600, 38400, 19200, 14400, 9600, and 4800.
+
+    config SERVO_TELEMETRY_IDLE_INTERVAL_MS
+        int "Idle servo telemetry interval (ms)"
+        range 20 60000
+        default 500
+        help
+            Default delay between telemetry polls when all detected servos are idle.
+
+    config SERVO_TELEMETRY_MOVING_INTERVAL_MS
+        int "Moving servo telemetry interval (ms)"
+        range 20 60000
+        default 100
+        help
+            Default delay between telemetry polls when a servo is moving or its
+            latest telemetry is invalid. This value should not exceed the idle interval.
 
 endmenu
 
