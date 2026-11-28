@@ -45,7 +45,11 @@
     { code: 6, rate: 57600 },
     { code: 7, rate: 38400 }
   ];
-  const MAX_POSITION_OFFSET = 8191;
+  const MAX_POSITION_OFFSET = 4095;
+  const POSITION_OFFSET_SIGN_BIT = 0x0800;
+  const POSITION_OFFSET_MAGNITUDE_MASK = 0x07ff;
+  const MAX_SIGNED_POSITION_OFFSET = POSITION_OFFSET_MAGNITUDE_MASK;
+  const POSITION_CENTER = 2048;
   const SERVO_MODES = [
     { value: 0, label: "Position" },
     { value: 1, label: "Constant speed" },
@@ -169,6 +173,25 @@
   function formatBaudRate(code: number): string {
     const option = SERVO_BAUD_RATES.find((item) => item.code === code);
     return option ? `${option.rate.toLocaleString()} baud` : `Unsupported code ${code}`;
+  }
+
+  function decodePositionOffset(encoded: number): number | null {
+    if (!Number.isInteger(encoded) || encoded < 0 || encoded > MAX_POSITION_OFFSET) {
+      return null;
+    }
+
+    const magnitude = encoded & POSITION_OFFSET_MAGNITUDE_MASK;
+    return encoded & POSITION_OFFSET_SIGN_BIT ? -magnitude : magnitude;
+  }
+
+  function encodePositionOffset(offset: number): number | null {
+    const magnitude = Math.abs(offset);
+    if (!Number.isInteger(offset) || magnitude > MAX_SIGNED_POSITION_OFFSET) {
+      return null;
+    }
+
+    return (offset < 0 ? POSITION_OFFSET_SIGN_BIT : 0) |
+      (magnitude & POSITION_OFFSET_MAGNITUDE_MASK);
   }
 
   let savedConfiguration: ServoConfiguration | null = null;
@@ -360,9 +383,59 @@
     await submitConfiguration(changes, "settings");
   }
 
+  function setCurrentPositionAsAngleLimit(limit: "minAngleLimit" | "maxAngleLimit") {
+    if (!canSetCurrentPosition || !servo?.telemetry_valid) return;
+
+    const position = servo.position;
+    if (!Number.isInteger(position) || position < 0 || position > 4095) {
+      settingsMessage = "Cannot set angle limit: the current servo position is outside 0 to 4095.";
+      return;
+    }
+
+    draft[limit] = String(position);
+    draftChangedSinceLoad = true;
+    const label = limit === "minAngleLimit" ? "Minimum" : "Maximum";
+    settingsMessage = `${label} angle limit set to ${position}. Save to write it to the servo.`;
+  }
+
+  function setCenter() {
+    if (!savedConfiguration || !servo?.telemetry_valid) return;
+
+    const currentOffset = decodePositionOffset(savedConfiguration.positionOffset);
+    if (currentOffset === null) {
+      settingsMessage = "The current position offset is not a valid encoded value.";
+      return;
+    }
+
+    const rawPosition = servo.position + currentOffset;
+    if (rawPosition < 0 || rawPosition > 4095) {
+      settingsMessage = "Cannot set center: the current encoder position is outside 0 to 4095.";
+      return;
+    }
+
+    const nextOffset = rawPosition - POSITION_CENTER;
+    const encodedOffset = encodePositionOffset(nextOffset);
+    if (encodedOffset === null) {
+      settingsMessage = "Cannot encode the offset needed to set this position as center.";
+      return;
+    }
+
+    draft.positionOffset = String(encodedOffset);
+    draftChangedSinceLoad = true;
+    settingsMessage =
+      `Draft offset set to ${encodedOffset} (signed ${nextOffset}). Save to write it to the servo.`;
+  }
+
   $: identityReadOnly = detectedServoCount !== 1;
   $: canSave = connection === "Online" && savedConfiguration !== null &&
     savingSection === null && !eepromLoading;
+  $: canSetCurrentPosition = connection === "Online" &&
+    savedConfiguration !== null &&
+    servo?.telemetry_valid === true &&
+    !servo.moving &&
+    savingSection === null &&
+    !eepromLoading;
+  $: canSetCenter = canSetCurrentPosition && savedConfiguration?.mode === 0;
 </script>
 
 {#if eepromLoading && !savedConfiguration}
@@ -489,31 +562,79 @@
         <h4 id="servo-limit-heading">Limit</h4>
         <div class="servo-config-fields">
           <div class="servo-config-field-group">
-            <label class="field">
-              <span>Min angle limit</span>
-              <input bind:value={draft.minAngleLimit} type="number" min="0" max="4095" step="1" required
-                disabled={!savedConfiguration || savingSection !== null || eepromLoading} />
-            </label>
+            <div class="servo-config-field-control">
+              <label class="field" for={`servo-min-angle-limit-${servoId}`}>Min angle limit</label>
+              <div class="servo-config-input-with-action">
+                <input id={`servo-min-angle-limit-${servoId}`} bind:value={draft.minAngleLimit} type="number"
+                  min="0" max="4095" step="1" required
+                  disabled={!savedConfiguration || savingSection !== null || eepromLoading} />
+                <button
+                  class="servo-config-icon-button"
+                  type="button"
+                  aria-label="Set minimum angle limit to current position"
+                  title="Use the current stationary position as the minimum angle limit."
+                  disabled={!canSetCurrentPosition}
+                  onclick={() => setCurrentPositionAsAngleLimit("minAngleLimit")}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <circle cx="12" cy="12" r="6" />
+                    <path d="M12 2v3m0 14v3M2 12h3m14 0h3" />
+                  </svg>
+                </button>
+              </div>
+            </div>
             <input class="servo-config-slider" bind:value={draft.minAngleLimit} type="range"
               min="0" max="4095" step="1" aria-label="Min angle limit slider"
               disabled={!savedConfiguration || savingSection !== null || eepromLoading} />
           </div>
           <div class="servo-config-field-group">
-            <label class="field">
-              <span>Max angle limit</span>
-              <input bind:value={draft.maxAngleLimit} type="number" min="0" max="4095" step="1" required
-                disabled={!savedConfiguration || savingSection !== null || eepromLoading} />
-            </label>
+            <div class="servo-config-field-control">
+              <label class="field" for={`servo-max-angle-limit-${servoId}`}>Max angle limit</label>
+              <div class="servo-config-input-with-action">
+                <input id={`servo-max-angle-limit-${servoId}`} bind:value={draft.maxAngleLimit} type="number"
+                  min="0" max="4095" step="1" required
+                  disabled={!savedConfiguration || savingSection !== null || eepromLoading} />
+                <button
+                  class="servo-config-icon-button"
+                  type="button"
+                  aria-label="Set maximum angle limit to current position"
+                  title="Use the current stationary position as the maximum angle limit."
+                  disabled={!canSetCurrentPosition}
+                  onclick={() => setCurrentPositionAsAngleLimit("maxAngleLimit")}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <circle cx="12" cy="12" r="6" />
+                    <path d="M12 2v3m0 14v3M2 12h3m14 0h3" />
+                  </svg>
+                </button>
+              </div>
+            </div>
             <input class="servo-config-slider" bind:value={draft.maxAngleLimit} type="range"
               min="0" max="4095" step="1" aria-label="Max angle limit slider"
               disabled={!savedConfiguration || savingSection !== null || eepromLoading} />
           </div>
           <div class="servo-config-field-group">
-            <label class="field">
-              <span>Position offset (encoded value)</span>
-              <input bind:value={draft.positionOffset} type="number" min="0" max={MAX_POSITION_OFFSET} step="1" required
-                disabled={!savedConfiguration || savingSection !== null || eepromLoading} />
-            </label>
+            <div class="servo-config-field-control">
+              <label class="field" for={`servo-position-offset-${servoId}`}>Position offset</label>
+              <div class="servo-config-input-with-action">
+                <input id={`servo-position-offset-${servoId}`} bind:value={draft.positionOffset} type="number"
+                  min="0" max={MAX_POSITION_OFFSET} step="1" required
+                  disabled={!savedConfiguration || savingSection !== null || eepromLoading} />
+                <button
+                  class="servo-config-icon-button"
+                  type="button"
+                  aria-label="Set current position as center"
+                  title="Use the current stationary position as position 2048."
+                  disabled={!canSetCenter}
+                  onclick={setCenter}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <circle cx="12" cy="12" r="6" />
+                    <path d="M12 2v3m0 14v3M2 12h3m14 0h3" />
+                  </svg>
+                </button>
+              </div>
+            </div>
             <input class="servo-config-slider" bind:value={draft.positionOffset} type="range"
               min="0" max={MAX_POSITION_OFFSET} step="1" aria-label="Position offset slider"
               disabled={!savedConfiguration || savingSection !== null || eepromLoading} />

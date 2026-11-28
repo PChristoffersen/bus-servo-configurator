@@ -2,9 +2,12 @@
 # https://github.com/ftservo/FTServo_Arduino (MIT, see FTServo_Arduino/LICENSE).
 # The Arduino specific SCSerial class is replaced by the ESP-IDF
 # implementation in SCSerial.cpp / include/SCSerial.h.
+# SMS_STS_Ex.cpp / include/SMS_STS_Ex.h add register map and protocol
+# helpers for SMS/STS servos on top of the unmodified upstream classes.
 idf_component_register(
     SRCS
         "SCSerial.cpp"
+        "SMS_STS_Ex.cpp"
         "FTServo_Arduino/src/SCS.cpp"
         "FTServo_Arduino/src/SCSCL.cpp"
         "FTServo_Arduino/src/SMS_STS.cpp"

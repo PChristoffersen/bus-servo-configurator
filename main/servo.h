@@ -15,11 +15,14 @@ namespace servo {
 
 constexpr uint8_t MIN_ID { 0 };
 constexpr uint8_t MAX_ID { 253 };
-inline constexpr uint16_t MAX_POSITION_OFFSET = 8191;
+inline constexpr uint16_t MAX_POSITION_OFFSET = 4095;
 inline constexpr size_t MAX_DETECTED_SERVOS = CONFIG_SERVO_MAX_DETECTED_SERVOS;
 inline constexpr uint32_t MIN_TELEMETRY_POLL_INTERVAL_MS = 20;
 inline constexpr uint32_t MAX_TELEMETRY_POLL_INTERVAL_MS = 60000;
 inline constexpr uint8_t MAX_SERVO_MODE = 3;
+inline constexpr uint16_t MAX_GOAL_POSITION = 4095;
+inline constexpr uint16_t MAX_GOAL_SPEED = 4095;
+inline constexpr uint8_t MAX_GOAL_ACCELERATION = 254;
 inline constexpr uint8_t RAM_REGISTER_START_ADDRESS = 0x28;
 inline constexpr uint8_t RAM_REGISTER_END_ADDRESS = 0x46;
 inline constexpr size_t RAM_REGISTER_COUNT =
@@ -108,6 +111,9 @@ struct ServoConfigurationResult {
 esp_err_t init(void);
 esp_err_t scan(uint8_t first_id = MIN_ID, uint8_t last_id = MAX_ID);
 esp_err_t get_states(ServoStateArray &states, size_t *count);
+esp_err_t set_torque_enabled(uint8_t servo_id, bool enabled);
+esp_err_t write_position(uint8_t servo_id, uint16_t position, uint16_t speed,
+                         uint8_t acceleration);
 esp_err_t read_eeprom_registers(uint8_t servo_id, EepromRegisterArray *registers);
 esp_err_t update_configuration(uint8_t servo_id,
                                const ServoConfigurationUpdate &update,

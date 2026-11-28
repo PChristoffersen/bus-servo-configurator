@@ -781,7 +781,7 @@ static esp_err_t servo_configuration_handler(httpd_req_t *request)
     if (!read_field("position_offset", servo::MAX_POSITION_OFFSET,
                     &update.set_position_offset, &value)) {
         cJSON_Delete(root);
-        return send_api_error(request, "400 Bad Request", "Position offset must be 0 to 8191");
+        return send_api_error(request, "400 Bad Request", "Position offset must be 0 to 4095");
     }
     update.position_offset = static_cast<uint16_t>(value);
     if (!read_field("mode", servo::MAX_SERVO_MODE, &update.set_mode, &value)) {
@@ -817,6 +817,120 @@ static esp_err_t servo_configuration_handler(httpd_req_t *request)
     return send_servo_configuration_response(
         request, result, false, "Unable to update servo EEPROM configuration",
         "500 Internal Server Error");
+}
+
+static esp_err_t send_servo_command_error(httpd_req_t *request, esp_err_t err,
+                                          const char *invalid_state_status,
+                                          const char *invalid_state_message)
+{
+    if (err == ESP_ERR_NOT_FOUND) {
+        return send_api_error(request, "404 Not Found", "Servo is no longer detected");
+    }
+    if (err == ESP_ERR_INVALID_ARG) {
+        return send_api_error(request, "400 Bad Request", "Invalid servo command values");
+    }
+    if (err == ESP_ERR_INVALID_STATE) {
+        return send_api_error(request, invalid_state_status, invalid_state_message);
+    }
+
+    ESP_LOGE(TAG, "Servo command failed: %s", esp_err_to_name(err));
+    return send_api_error(request, "500 Internal Server Error",
+                          "Unable to execute servo command");
+}
+
+static esp_err_t send_servo_command_success(httpd_req_t *request)
+{
+    cJSON *response = cJSON_CreateObject();
+    if (!response) {
+        return ESP_ERR_NO_MEM;
+    }
+    if (!cJSON_AddBoolToObject(response, "ok", true)) {
+        cJSON_Delete(response);
+        return ESP_ERR_NO_MEM;
+    }
+    return send_json_response(request, response);
+}
+
+static esp_err_t servo_torque_handler(httpd_req_t *request)
+{
+    cJSON *root = nullptr;
+    esp_err_t err = read_json_body(request, &root);
+    if (err != ESP_OK) {
+        const bool too_large = err == ESP_ERR_INVALID_SIZE;
+        return send_api_error(request, too_large ? "413 Payload Too Large" : "400 Bad Request",
+                              too_large ? "Servo command is too large"
+                                        : "Invalid servo torque request");
+    }
+
+    uint32_t servo_id_value = 0;
+    bool servo_id_present = false;
+    if (!get_optional_uint(root, "servo_id", servo::MAX_ID, &servo_id_present,
+                           &servo_id_value) ||
+        !servo_id_present) {
+        cJSON_Delete(root);
+        return send_api_error(request, "400 Bad Request", "A valid servo ID is required");
+    }
+    const cJSON *enabled_item = cJSON_GetObjectItemCaseSensitive(root, "enabled");
+    if (!cJSON_IsBool(enabled_item)) {
+        cJSON_Delete(root);
+        return send_api_error(request, "400 Bad Request", "Enabled must be a boolean");
+    }
+    const bool enabled = cJSON_IsTrue(enabled_item);
+    cJSON_Delete(root);
+
+    err = servo::set_torque_enabled(static_cast<uint8_t>(servo_id_value), enabled);
+    if (err != ESP_OK) {
+        return send_servo_command_error(request, err, "503 Service Unavailable",
+                                        "Servo bus is not ready");
+    }
+    return send_servo_command_success(request);
+}
+
+static esp_err_t servo_position_handler(httpd_req_t *request)
+{
+    cJSON *root = nullptr;
+    esp_err_t err = read_json_body(request, &root);
+    if (err != ESP_OK) {
+        const bool too_large = err == ESP_ERR_INVALID_SIZE;
+        return send_api_error(request, too_large ? "413 Payload Too Large" : "400 Bad Request",
+                              too_large ? "Servo command is too large"
+                                        : "Invalid servo position request");
+    }
+
+    uint32_t value = 0;
+    bool present = false;
+    if (!get_optional_uint(root, "servo_id", servo::MAX_ID, &present, &value) || !present) {
+        cJSON_Delete(root);
+        return send_api_error(request, "400 Bad Request", "A valid servo ID is required");
+    }
+    const uint8_t servo_id = static_cast<uint8_t>(value);
+    if (!get_optional_uint(root, "goal_position", servo::MAX_GOAL_POSITION, &present, &value) ||
+        !present) {
+        cJSON_Delete(root);
+        return send_api_error(request, "400 Bad Request",
+                              "Goal position must be 0 to 4095");
+    }
+    const uint16_t goal_position = static_cast<uint16_t>(value);
+    if (!get_optional_uint(root, "speed", servo::MAX_GOAL_SPEED, &present, &value) || !present) {
+        cJSON_Delete(root);
+        return send_api_error(request, "400 Bad Request", "Speed must be 0 to 4095");
+    }
+    const uint16_t speed = static_cast<uint16_t>(value);
+    if (!get_optional_uint(root, "acceleration", servo::MAX_GOAL_ACCELERATION, &present,
+                           &value) ||
+        !present) {
+        cJSON_Delete(root);
+        return send_api_error(request, "400 Bad Request", "Acceleration must be 0 to 254");
+    }
+    const uint8_t acceleration = static_cast<uint8_t>(value);
+    cJSON_Delete(root);
+
+    err = servo::write_position(servo_id, goal_position, speed, acceleration);
+    if (err != ESP_OK) {
+        return send_servo_command_error(request, err, "409 Conflict",
+                                        "Servo must be in position mode to accept a goal");
+    }
+    return send_servo_command_success(request);
 }
 
 static void restart_work(void *)
@@ -918,7 +1032,7 @@ static esp_err_t websocket_handler(httpd_req_t *request)
 esp_err_t start(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 12;
+    config.max_uri_handlers = 14;
     config.max_open_sockets = MAX_OPEN_SOCKETS;
     config.uri_match_fn = httpd_uri_match_wildcard;
     config.lru_purge_enable = true;
@@ -1057,6 +1171,30 @@ esp_err_t start(void)
     err = httpd_register_uri_handler(server, &servo_configuration_uri);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Servo configuration route registration failed: %s", esp_err_to_name(err));
+        httpd_stop(server);
+        server = nullptr;
+        return err;
+    }
+
+    httpd_uri_t servo_torque_uri = {};
+    servo_torque_uri.uri = "/api/servos/torque";
+    servo_torque_uri.method = HTTP_POST;
+    servo_torque_uri.handler = servo_torque_handler;
+    err = httpd_register_uri_handler(server, &servo_torque_uri);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Servo torque route registration failed: %s", esp_err_to_name(err));
+        httpd_stop(server);
+        server = nullptr;
+        return err;
+    }
+
+    httpd_uri_t servo_position_uri = {};
+    servo_position_uri.uri = "/api/servos/position";
+    servo_position_uri.method = HTTP_POST;
+    servo_position_uri.handler = servo_position_handler;
+    err = httpd_register_uri_handler(server, &servo_position_uri);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Servo position route registration failed: %s", esp_err_to_name(err));
         httpd_stop(server);
         server = nullptr;
         return err;
