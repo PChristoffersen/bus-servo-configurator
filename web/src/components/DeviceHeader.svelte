@@ -11,7 +11,7 @@
   <div class="brand">
     <img class="brand-mark" src={servoLogo} alt="" aria-hidden="true" />
     <div>
-      <p class="eyebrow">Bench instrument / 01</p>
+      <p class="eyebrow">Feetech STS / SCS bus servos</p>
       <h1>Bus Servo <span>Configurator</span></h1>
     </div>
   </div>

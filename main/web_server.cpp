@@ -82,6 +82,8 @@ static bool add_servo_state(cJSON *array, const servo::ServoState &state)
         !cJSON_AddNumberToObject(item, "model_l", state.model_l) ||
         !cJSON_AddNumberToObject(item, "model_h", state.model_h) ||
         !cJSON_AddBoolToObject(item, "model_valid", state.model_valid) ||
+        !cJSON_AddNumberToObject(item, "mode", state.mode) ||
+        !cJSON_AddBoolToObject(item, "mode_valid", state.mode_valid) ||
         !cJSON_AddNumberToObject(item, "position", state.position) ||
         !cJSON_AddNumberToObject(item, "speed", state.speed) ||
         !cJSON_AddNumberToObject(item, "load", state.load) ||
@@ -413,6 +415,28 @@ static bool get_optional_uint(const cJSON *root,
         return false;
     }
     *value = static_cast<uint32_t>(item->valuedouble);
+    return true;
+}
+
+static bool get_optional_int(const cJSON *root,
+                             const char *key,
+                             int32_t minimum,
+                             int32_t maximum,
+                             bool *present,
+                             int32_t *value)
+{
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(root, key);
+    *present = item != nullptr;
+    *value = 0;
+    if (!item) {
+        return true;
+    }
+    if (!cJSON_IsNumber(item) || item->valuedouble < minimum ||
+        item->valuedouble > maximum ||
+        item->valuedouble != static_cast<double>(static_cast<int32_t>(item->valuedouble))) {
+        return false;
+    }
+    *value = static_cast<int32_t>(item->valuedouble);
     return true;
 }
 
@@ -933,6 +957,94 @@ static esp_err_t servo_position_handler(httpd_req_t *request)
     return send_servo_command_success(request);
 }
 
+static esp_err_t servo_speed_handler(httpd_req_t *request)
+{
+    cJSON *root = nullptr;
+    esp_err_t err = read_json_body(request, &root);
+    if (err != ESP_OK) {
+        const bool too_large = err == ESP_ERR_INVALID_SIZE;
+        return send_api_error(request, too_large ? "413 Payload Too Large" : "400 Bad Request",
+                              too_large ? "Servo command is too large"
+                                        : "Invalid servo speed request");
+    }
+
+    uint32_t servo_id_value = 0;
+    int32_t speed_value = 0;
+    bool servo_id_present = false;
+    bool speed_present = false;
+    if (!get_optional_uint(root, "servo_id", servo::MAX_ID, &servo_id_present,
+                           &servo_id_value) ||
+        !servo_id_present ||
+        !get_optional_int(root, "speed", -servo::MAX_MOTOR_SPEED,
+                          servo::MAX_MOTOR_SPEED, &speed_present, &speed_value) ||
+        !speed_present) {
+        cJSON_Delete(root);
+        return send_api_error(request, "400 Bad Request",
+                              "A valid servo ID and signed speed are required");
+    }
+    cJSON_Delete(root);
+
+    err = servo::write_motor_speed(static_cast<uint8_t>(servo_id_value),
+                                   static_cast<int16_t>(speed_value));
+    if (err != ESP_OK) {
+        return send_servo_command_error(
+            request, err, "409 Conflict",
+            "Servo must be in Constant speed or PWM mode to accept a speed command");
+    }
+    return send_servo_command_success(request);
+}
+
+static esp_err_t servo_step_handler(httpd_req_t *request)
+{
+    cJSON *root = nullptr;
+    esp_err_t err = read_json_body(request, &root);
+    if (err != ESP_OK) {
+        const bool too_large = err == ESP_ERR_INVALID_SIZE;
+        return send_api_error(request, too_large ? "413 Payload Too Large" : "400 Bad Request",
+                              too_large ? "Servo command is too large"
+                                        : "Invalid servo step request");
+    }
+
+    uint32_t servo_id_value = 0;
+    int32_t step_count_value = 0;
+    uint32_t speed_value = 0;
+    uint32_t acceleration_value = 0;
+    bool servo_id_present = false;
+    bool step_count_present = false;
+    bool speed_present = false;
+    bool acceleration_present = false;
+    if (!get_optional_uint(root, "servo_id", servo::MAX_ID, &servo_id_present,
+                           &servo_id_value) ||
+        !servo_id_present ||
+        !get_optional_int(root, "step_count", -servo::MAX_STEP_COUNT,
+                          servo::MAX_STEP_COUNT, &step_count_present,
+                          &step_count_value) ||
+        !step_count_present ||
+        !get_optional_uint(root, "speed", servo::MAX_GOAL_SPEED, &speed_present,
+                           &speed_value) ||
+        !speed_present ||
+        !get_optional_uint(root, "acceleration", servo::MAX_GOAL_ACCELERATION,
+                           &acceleration_present, &acceleration_value) ||
+        !acceleration_present) {
+        cJSON_Delete(root);
+        return send_api_error(
+            request, "400 Bad Request",
+            "A valid servo ID, step count, speed, and acceleration are required");
+    }
+    cJSON_Delete(root);
+
+    err = servo::write_step(static_cast<uint8_t>(servo_id_value),
+                            static_cast<int16_t>(step_count_value),
+                            static_cast<uint16_t>(speed_value),
+                            static_cast<uint8_t>(acceleration_value));
+    if (err != ESP_OK) {
+        return send_servo_command_error(
+            request, err, "409 Conflict",
+            "Step mode requires mode 3 and both angle limits set to 0");
+    }
+    return send_servo_command_success(request);
+}
+
 static void restart_work(void *)
 {
     vTaskDelay(pdMS_TO_TICKS(750));
@@ -1032,7 +1144,7 @@ static esp_err_t websocket_handler(httpd_req_t *request)
 esp_err_t start(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 14;
+    config.max_uri_handlers = 16;
     config.max_open_sockets = MAX_OPEN_SOCKETS;
     config.uri_match_fn = httpd_uri_match_wildcard;
     config.lru_purge_enable = true;
@@ -1195,6 +1307,30 @@ esp_err_t start(void)
     err = httpd_register_uri_handler(server, &servo_position_uri);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Servo position route registration failed: %s", esp_err_to_name(err));
+        httpd_stop(server);
+        server = nullptr;
+        return err;
+    }
+
+    httpd_uri_t servo_speed_uri = {};
+    servo_speed_uri.uri = "/api/servos/speed";
+    servo_speed_uri.method = HTTP_POST;
+    servo_speed_uri.handler = servo_speed_handler;
+    err = httpd_register_uri_handler(server, &servo_speed_uri);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Servo speed route registration failed: %s", esp_err_to_name(err));
+        httpd_stop(server);
+        server = nullptr;
+        return err;
+    }
+
+    httpd_uri_t servo_step_uri = {};
+    servo_step_uri.uri = "/api/servos/step";
+    servo_step_uri.method = HTTP_POST;
+    servo_step_uri.handler = servo_step_handler;
+    err = httpd_register_uri_handler(server, &servo_step_uri);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Servo step route registration failed: %s", esp_err_to_name(err));
         httpd_stop(server);
         server = nullptr;
         return err;

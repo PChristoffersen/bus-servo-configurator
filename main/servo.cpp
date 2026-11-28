@@ -336,6 +336,13 @@ static void poll_telemetry(void)
     uint8_t response[SERVO_STATUS_READ_LENGTH];
     for (size_t i = 0; i < detected_servo_count; i++) {
         ServoState &state = detected_servos[i];
+        if (!state.mode_valid) {
+            uint8_t mode = 0;
+            if (bus.Read(state.id, SMS_STS_MODE, &mode, sizeof(mode)) == sizeof(mode)) {
+                state.mode = mode;
+                state.mode_valid = true;
+            }
+        }
         if (bus.syncReadPacketRx(state.id, response) != SERVO_STATUS_READ_LENGTH) {
             continue;
         }
@@ -714,6 +721,11 @@ esp_err_t scan(uint8_t first_id, uint8_t last_id)
             result.model_h = model[1];
             result.model_valid = true;
         }
+        uint8_t mode = 0;
+        if (bus.Read(result.id, SMS_STS_MODE, &mode, sizeof(mode)) == sizeof(mode)) {
+            result.mode = mode;
+            result.mode_valid = true;
+        }
         ESP_LOGD(TAG, "Found servo %d", id);
         detected_servos[detected_servo_count++] = result;
     }
@@ -812,6 +824,125 @@ esp_err_t write_position(uint8_t servo_id, uint16_t position, uint16_t speed,
 
     const int result = bus.WritePosEx(
         servo_id, static_cast<int16_t>(position), speed, acceleration);
+    xSemaphoreGive(bus_mutex);
+    if (result != 1) {
+        return ESP_FAIL;
+    }
+
+    request_telemetry_poll();
+    return ESP_OK;
+}
+
+esp_err_t write_motor_speed(uint8_t servo_id, int16_t speed)
+{
+    ESP_RETURN_ON_FALSE(servo_id <= MAX_ID, ESP_ERR_INVALID_ARG, TAG,
+                        "Invalid servo ID for motor speed command");
+    ESP_RETURN_ON_FALSE(speed >= -MAX_MOTOR_SPEED && speed <= MAX_MOTOR_SPEED,
+                        ESP_ERR_INVALID_ARG, TAG, "Motor speed is out of range");
+    ESP_RETURN_ON_FALSE(bus_mutex, ESP_ERR_INVALID_STATE, TAG,
+                        "Servo bus not initialized");
+
+    xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    bool servo_detected = false;
+    for (size_t i = 0; i < detected_servo_count; i++) {
+        if (detected_servos[i].id == servo_id) {
+            servo_detected = true;
+            break;
+        }
+    }
+    if (!servo_detected) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    uint8_t mode = 0;
+    if (bus.Read(servo_id, SMS_STS_MODE, &mode, sizeof(mode)) != sizeof(mode)) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_FAIL;
+    }
+    if (mode != 1 && mode != 2) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    const int32_t magnitude = speed < 0 ? -static_cast<int32_t>(speed) : speed;
+    const int32_t minimum_speed = mode == 1 ? MIN_CONSTANT_SPEED : MIN_PWM_SPEED;
+    const int32_t maximum_speed = mode == 1 ? MAX_MOTOR_SPEED : MAX_PWM_SPEED;
+    if (speed != 0 && (magnitude < minimum_speed || magnitude > maximum_speed)) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    int result = 0;
+    if (mode == 1) {
+        result = bus.WriteSpe(servo_id, speed);
+    } else {
+        uint16_t goal_time = static_cast<uint16_t>(magnitude);
+        if (speed < 0) {
+            goal_time |= static_cast<uint16_t>(1U << 15);
+        }
+        result = bus.writeWord(servo_id, SMS_STS_GOAL_TIME_L, goal_time);
+    }
+    xSemaphoreGive(bus_mutex);
+    if (result != 1) {
+        return ESP_FAIL;
+    }
+
+    request_telemetry_poll();
+    return ESP_OK;
+}
+
+esp_err_t write_step(uint8_t servo_id, int16_t step_count, uint16_t speed,
+                     uint8_t acceleration)
+{
+    ESP_RETURN_ON_FALSE(servo_id <= MAX_ID, ESP_ERR_INVALID_ARG, TAG,
+                        "Invalid servo ID for step command");
+    ESP_RETURN_ON_FALSE(step_count >= -MAX_STEP_COUNT && step_count <= MAX_STEP_COUNT,
+                        ESP_ERR_INVALID_ARG, TAG, "Step count is out of range");
+    ESP_RETURN_ON_FALSE(speed <= MAX_GOAL_SPEED, ESP_ERR_INVALID_ARG, TAG,
+                        "Step speed is out of range");
+    ESP_RETURN_ON_FALSE(acceleration <= MAX_GOAL_ACCELERATION, ESP_ERR_INVALID_ARG,
+                        TAG, "Step acceleration is out of range");
+    ESP_RETURN_ON_FALSE(bus_mutex, ESP_ERR_INVALID_STATE, TAG,
+                        "Servo bus not initialized");
+
+    xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    bool servo_detected = false;
+    for (size_t i = 0; i < detected_servo_count; i++) {
+        if (detected_servos[i].id == servo_id) {
+            servo_detected = true;
+            break;
+        }
+    }
+    if (!servo_detected) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    uint8_t mode = 0;
+    if (bus.Read(servo_id, SMS_STS_MODE, &mode, sizeof(mode)) != sizeof(mode)) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_FAIL;
+    }
+    if (mode != 3) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    uint8_t angle_limits[4] = {};
+    if (bus.Read(servo_id, SMS_STS_MIN_ANGLE_LIMIT_L, angle_limits,
+                 sizeof(angle_limits)) != static_cast<int>(sizeof(angle_limits))) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_FAIL;
+    }
+    if (angle_limits[0] != 0 || angle_limits[1] != 0 ||
+        angle_limits[2] != 0 || angle_limits[3] != 0) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    const int result =
+        bus.WritePosEx(servo_id, step_count, speed, acceleration);
     xSemaphoreGive(bus_mutex);
     if (result != 1) {
         return ESP_FAIL;
@@ -997,6 +1128,7 @@ esp_err_t update_configuration(uint8_t servo_id,
     bool torque_disabled = torque_value == 0;
     uint8_t active_id = current_id;
     esp_err_t operation_err = ESP_OK;
+    detected_servos[servo_index].mode_valid = false;
     if (!torque_disabled) {
         if (bus.EnableTorque(active_id, 0) == 1) {
             torque_disabled = true;
@@ -1006,7 +1138,7 @@ esp_err_t update_configuration(uint8_t servo_id,
     }
     if (operation_err == ESP_OK) {
         eeprom_may_be_unlocked = true;
-        if (bus.unLockEprom(active_id) != 1) {
+        if (bus.UnlockEpromVerified(active_id) != 1) {
             operation_err = ESP_FAIL;
         }
     }
@@ -1014,8 +1146,22 @@ esp_err_t update_configuration(uint8_t servo_id,
     const auto write_byte = [&](uint8_t address, uint8_t value, bool changed) {
         if (operation_err != ESP_OK || !changed) return;
         if (bus.writeByte(active_id, address, value) != 1) {
-            operation_err = ESP_FAIL;
-            return;
+            int readback = bus.readByte(active_id, address);
+            if (readback != value) {
+                bus.writeByte(active_id, address, value);
+                readback = bus.readByte(active_id, address);
+            }
+            if (readback != value) {
+                ESP_LOGE(TAG,
+                         "EEPROM byte write failed for servo %u at address %u (readback=%d)",
+                         static_cast<unsigned>(active_id), static_cast<unsigned>(address),
+                         readback);
+                operation_err = ESP_FAIL;
+                return;
+            }
+            ESP_LOGW(TAG,
+                     "EEPROM byte write ACK missing for servo %u at address %u; readback confirms value",
+                     static_cast<unsigned>(active_id), static_cast<unsigned>(address));
         }
         set_eeprom_register_value(&result->registers, address, value);
         result->changed_field_count++;
@@ -1023,8 +1169,22 @@ esp_err_t update_configuration(uint8_t servo_id,
     const auto write_word = [&](uint8_t address, uint16_t value, bool changed) {
         if (operation_err != ESP_OK || !changed) return;
         if (bus.writeWord(active_id, address, value) != 1) {
-            operation_err = ESP_FAIL;
-            return;
+            int readback = bus.readWord(active_id, address);
+            if (readback != value) {
+                bus.writeWord(active_id, address, value);
+                readback = bus.readWord(active_id, address);
+            }
+            if (readback != value) {
+                ESP_LOGE(TAG,
+                         "EEPROM word write failed for servo %u at address %u (readback=%d)",
+                         static_cast<unsigned>(active_id), static_cast<unsigned>(address),
+                         readback);
+                operation_err = ESP_FAIL;
+                return;
+            }
+            ESP_LOGW(TAG,
+                     "EEPROM word write ACK missing for servo %u at address %u; readback confirms value",
+                     static_cast<unsigned>(active_id), static_cast<unsigned>(address));
         }
         set_eeprom_register_word(&result->registers, address, value);
         result->changed_field_count++;
@@ -1100,6 +1260,12 @@ esp_err_t update_configuration(uint8_t servo_id,
             result->registers = verified_registers;
             get_eeprom_register_value(verified_registers, SMS_STS_BAUD_RATE,
                                       &result->baud_rate_code);
+            if (get_eeprom_register_value(verified_registers, SMS_STS_MODE,
+                                          &detected_servos[servo_index].mode)) {
+                detected_servos[servo_index].mode_valid = true;
+            } else {
+                operation_err = ESP_ERR_INVALID_STATE;
+            }
         } else {
             operation_err = err;
         }

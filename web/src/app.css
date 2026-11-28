@@ -108,7 +108,7 @@ h1 span { color: #75806f; font-weight: 450; }
   background: var(--clay);
 }
 
-.connection.online .connection-dot, .footer b { background: #7d9c35; }
+.connection.online .connection-dot, .footer .online b { background: #7d9c35; }
 
 .intro {
   position: relative;
@@ -359,8 +359,9 @@ h2 {
   font-variant-numeric: tabular-nums;
 }
 .servo-position-input-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 5px; }
+.servo-speed-input-row { display: grid; grid-template-columns: minmax(0, 1fr) 26px; align-items: center; gap: 5px; }
 .servo-position-buttons { display: grid; grid-template-columns: repeat(3, 26px); gap: 3px; }
-.servo-position-button {
+.servo-position-button, .servo-speed-zero-button {
   display: grid;
   width: 26px;
   height: 34px;
@@ -374,13 +375,15 @@ h2 {
   font-variant-numeric: tabular-nums;
   cursor: pointer;
 }
-.servo-position-button:hover:not(:disabled) { border-color: var(--ink); }
-.servo-position-button:focus-visible { outline: 1px solid var(--ink); outline-offset: 1px; }
-.servo-position-button:disabled { opacity: 0.55; cursor: not-allowed; }
+.servo-position-button:hover:not(:disabled), .servo-speed-zero-button:hover:not(:disabled) { border-color: var(--ink); }
+.servo-position-button:focus-visible, .servo-speed-zero-button:focus-visible { outline: 1px solid var(--ink); outline-offset: 1px; }
+.servo-position-button:disabled, .servo-speed-zero-button:disabled { opacity: 0.55; cursor: not-allowed; }
 .servo-position-button svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.servo-speed-zero-button .material-icon { font-size: 16px; }
 .servo-control-field input[type="number"]:focus { outline: 1px solid var(--ink); outline-offset: 1px; }
 .servo-control-field input:disabled { opacity: 0.55; }
-.servo-position-slider { width: 100%; margin: 0; accent-color: #52642c; }
+.servo-position-slider, .servo-speed-slider { width: 100%; margin: 0; accent-color: #52642c; }
+.servo-speed-range-labels { display: flex; justify-content: space-between; font-size: 9px; }
 .servo-control-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .servo-command-button {
   min-height: 36px;
@@ -392,8 +395,11 @@ h2 {
   font-size: 11px;
   cursor: pointer;
 }
+.servo-command-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.servo-command-button-secondary { background: transparent; color: var(--ink); }
 .servo-command-button:disabled { opacity: 0.55; cursor: not-allowed; }
 .servo-control-message { margin: 0; color: #52642c; font-size: 10px; }
+.servo-control-mode-message { color: var(--muted); }
 .servo-control-error { color: #a34a37; }
 
 .servo-detail-heading {

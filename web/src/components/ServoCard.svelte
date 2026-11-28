@@ -9,22 +9,49 @@
   export let onOpenConfig: ((servoId: number) => void) | undefined = undefined;
 
   const MAX_POSITION = 4095;
+  const POSITION_MODE = 0;
+  const CONSTANT_SPEED_MODE = 1;
+  const PWM_MODE = 2;
+  const STEP_MODE = 3;
   const CENTER_POSITION = 2048;
   const MAX_SPEED = 4095;
   const MAX_ACCELERATION = 254;
+  const MIN_CONSTANT_SPEED = 10;
+  const MAX_MOTOR_SPEED = 9999;
+  const SPEED_SLIDER_MAX = 1000;
+  const MIN_PWM_SPEED = 50;
+  const MAX_PWM_SPEED = 1000;
+  const MAX_STEP_COUNT = 32767;
 
   let goalPosition = "";
   let speed = "0";
   let acceleration = "0";
+  let motorSpeed = "0";
+  let stepCount = "0";
   let controlsInitialized = false;
-  let pendingCommand: "torque" | "position" | null = null;
+  let pendingCommand: "torque" | "position" | "speed" | "step" | null = null;
   let commandError = "";
   let commandSuccess = "";
 
+  $: commandAvailable = connection === "Online" && pendingCommand === null;
   $: controlsAvailable =
-    connection === "Online" &&
-    servo.telemetry_valid &&
-    pendingCommand === null;
+    commandAvailable && servo.telemetry_valid;
+  $: positionControlsAvailable =
+    controlsAvailable &&
+    servo.mode_valid === true &&
+    servo.mode === POSITION_MODE;
+  $: motorControlsAvailable =
+    controlsAvailable &&
+    servo.mode_valid === true &&
+    (servo.mode === CONSTANT_SPEED_MODE || servo.mode === PWM_MODE);
+  $: stopControlsAvailable =
+    commandAvailable &&
+    servo.mode_valid === true &&
+    (servo.mode === CONSTANT_SPEED_MODE || servo.mode === PWM_MODE);
+  $: stepControlsAvailable =
+    controlsAvailable &&
+    servo.mode_valid === true &&
+    servo.mode === STEP_MODE;
 
   $: initializeControlValues(servo);
 
@@ -136,7 +163,7 @@
 
   async function submitPosition(event: SubmitEvent) {
     event.preventDefault();
-    if (!controlsAvailable) {
+    if (!positionControlsAvailable) {
       return;
     }
 
@@ -171,6 +198,146 @@
       commandSuccess = "Position command sent.";
     } catch (error) {
       commandError = error instanceof Error ? error.message : "Unable to send position command.";
+    } finally {
+      pendingCommand = null;
+    }
+  }
+
+  async function submitMotorSpeed(event: SubmitEvent) {
+    event.preventDefault();
+    if (!motorControlsAvailable) {
+      return;
+    }
+
+    const speedCommand = Number(motorSpeed);
+    const isPwmMode = servo.mode === PWM_MODE;
+    const minimumSpeed = isPwmMode ? MIN_PWM_SPEED : MIN_CONSTANT_SPEED;
+    const maximumSpeed = isPwmMode ? MAX_PWM_SPEED : MAX_MOTOR_SPEED;
+    if (
+      !Number.isInteger(speedCommand) ||
+      speedCommand === 0 ||
+      Math.abs(speedCommand) < minimumSpeed ||
+      Math.abs(speedCommand) > maximumSpeed
+    ) {
+      commandError = isPwmMode
+        ? "Enter a PWM speed from 50 to 1000 in either direction; use Stop to stop the motor."
+        : "Enter a speed from 10 to 9999 in either direction; use Stop to stop the motor.";
+      commandSuccess = "";
+      return;
+    }
+
+    await sendMotorSpeed(speedCommand, false);
+  }
+
+  function constantSpeedToSlider(speedValue: number): number {
+    if (!Number.isInteger(speedValue) || speedValue === 0) {
+      return 0;
+    }
+
+    const magnitude = Math.min(
+      MAX_MOTOR_SPEED,
+      Math.max(MIN_CONSTANT_SPEED, Math.abs(speedValue))
+    );
+    const sliderMagnitude =
+      1 +
+      Math.round(
+        ((magnitude - MIN_CONSTANT_SPEED) * (SPEED_SLIDER_MAX - 1)) /
+          (MAX_MOTOR_SPEED - MIN_CONSTANT_SPEED)
+      );
+    return Math.sign(speedValue) * sliderMagnitude;
+  }
+
+  function updateConstantSpeedFromSlider(event: Event) {
+    const input = event.currentTarget;
+    if (!(input instanceof HTMLInputElement)) {
+      return;
+    }
+
+    const sliderValue = Number(input.value);
+    if (sliderValue === 0) {
+      motorSpeed = "0";
+      return;
+    }
+
+    const magnitude =
+      MIN_CONSTANT_SPEED +
+      Math.round(
+        ((Math.abs(sliderValue) - 1) * (MAX_MOTOR_SPEED - MIN_CONSTANT_SPEED)) /
+          (SPEED_SLIDER_MAX - 1)
+      );
+    motorSpeed = String(Math.sign(sliderValue) * magnitude);
+  }
+
+  function setMotorSpeedToZero() {
+    if (!motorControlsAvailable) {
+      return;
+    }
+
+    motorSpeed = "0";
+    clearCommandMessage();
+  }
+
+  async function stopMotor() {
+    await sendMotorSpeed(0, true);
+  }
+
+  async function sendMotorSpeed(speedCommand: number, isStop: boolean) {
+    if (isStop ? !stopControlsAvailable : !motorControlsAvailable) {
+      return;
+    }
+
+    clearCommandMessage();
+    pendingCommand = "speed";
+    try {
+      await postServoCommand("/api/servos/speed", {
+        servo_id: servo.id,
+        speed: speedCommand
+      });
+      commandSuccess = isStop ? "Motor stop command sent." : "Speed command sent.";
+    } catch (error) {
+      commandError = error instanceof Error ? error.message : "Unable to send speed command.";
+    } finally {
+      pendingCommand = null;
+    }
+  }
+
+  async function submitStep(event: SubmitEvent) {
+    event.preventDefault();
+    if (!stepControlsAvailable) {
+      return;
+    }
+
+    const steps = Number(stepCount);
+    const targetSpeed = Number(speed);
+    const targetAcceleration = Number(acceleration);
+    if (
+      !Number.isInteger(steps) ||
+      steps < -MAX_STEP_COUNT ||
+      steps > MAX_STEP_COUNT ||
+      !Number.isInteger(targetSpeed) ||
+      targetSpeed < 0 ||
+      targetSpeed > MAX_SPEED ||
+      !Number.isInteger(targetAcceleration) ||
+      targetAcceleration < 0 ||
+      targetAcceleration > MAX_ACCELERATION
+    ) {
+      commandError = "Enter valid step count, speed, and acceleration values.";
+      commandSuccess = "";
+      return;
+    }
+
+    clearCommandMessage();
+    pendingCommand = "step";
+    try {
+      await postServoCommand("/api/servos/step", {
+        servo_id: servo.id,
+        step_count: steps,
+        speed: targetSpeed,
+        acceleration: targetAcceleration
+      });
+      commandSuccess = "Step command sent.";
+    } catch (error) {
+      commandError = error instanceof Error ? error.message : "Unable to send step command.";
     } finally {
       pendingCommand = null;
     }
@@ -227,128 +394,273 @@
 
   {#if showControls}
     <section class="servo-controls" aria-label={`Controls for servo ${servo.id}`}>
-    <div class="servo-torque-control">
-      <span class="servo-control-label">Torque</span>
-      <button
-        class="servo-torque-switch"
-        type="button"
-        role="switch"
-        aria-checked={servo.torque_enabled}
-        aria-label={`Set servo ${servo.id} torque ${servo.torque_enabled ? "off" : "on"}`}
-        disabled={!controlsAvailable}
-        onclick={toggleTorque}
-      >
-        <span class="servo-toggle-track" aria-hidden="true"></span>
-        <span>
-          {pendingCommand === "torque"
-            ? "Updating..."
-            : servo.torque_enabled
-              ? "Enabled"
-              : "Disabled"}
-        </span>
-      </button>
-    </div>
-
-    <form class="servo-control-form" onsubmit={submitPosition} oninput={clearCommandMessage}>
-      <div class="servo-control-heading">
-        <h5>Goal position</h5>
-        <span>0-4095 ticks</span>
+      <div class="servo-torque-control">
+        <span class="servo-control-label">Torque</span>
+        <button
+          class="servo-torque-switch"
+          type="button"
+          role="switch"
+          aria-checked={servo.torque_enabled}
+          aria-label={`Set servo ${servo.id} torque ${servo.torque_enabled ? "off" : "on"}`}
+          disabled={!controlsAvailable}
+          onclick={toggleTorque}
+        >
+          <span class="servo-toggle-track" aria-hidden="true"></span>
+          <span>
+            {pendingCommand === "torque"
+              ? "Updating..."
+              : servo.torque_enabled
+                ? "Enabled"
+                : "Disabled"}
+          </span>
+        </button>
       </div>
-      <div class="servo-control-field">
-        <label for={`goal-position-${servo.id}`}>Position</label>
-        <div class="servo-position-input-row">
+
+      {#if servo.mode_valid !== true}
+        <p class="servo-control-message servo-control-mode-message" role="status">
+          Servo mode is unavailable. Motion controls are disabled.
+        </p>
+      {:else if servo.mode === POSITION_MODE}
+        <form class="servo-control-form" onsubmit={submitPosition} oninput={clearCommandMessage}>
+          <div class="servo-control-heading">
+            <h5>Goal position</h5>
+            <span>0-4095 ticks</span>
+          </div>
+          <div class="servo-control-field">
+            <label for={`goal-position-${servo.id}`}>Position</label>
+            <div class="servo-position-input-row">
+              <input
+                id={`goal-position-${servo.id}`}
+                type="number"
+                min="0"
+                max={MAX_POSITION}
+                step="1"
+                bind:value={goalPosition}
+                required
+                disabled={!positionControlsAvailable}
+                aria-label={`Exact goal position for servo ${servo.id}`}
+              />
+              <div class="servo-position-buttons" role="group" aria-label={`Adjust goal position for servo ${servo.id}`}>
+                <button
+                  class="servo-position-button"
+                  type="button"
+                  title="Decrease by 10"
+                  aria-label={`Decrease servo ${servo.id} goal position by 10`}
+                  disabled={!positionControlsAvailable}
+                  onclick={() => adjustGoalPosition(-10)}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <path d="m15 18-6-6 6-6" />
+                  </svg>
+                </button>
+                <button
+                  class="servo-position-button"
+                  type="button"
+                  title="Center position"
+                  aria-label={`Set servo ${servo.id} goal position to center`}
+                  disabled={!positionControlsAvailable}
+                  onclick={() => setGoalPosition(CENTER_POSITION)}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <circle cx="12" cy="12" r="6" />
+                    <path d="M12 2v3m0 14v3M2 12h3m14 0h3" />
+                  </svg>
+                </button>
+                <button
+                  class="servo-position-button"
+                  type="button"
+                  title="Increase by 10"
+                  aria-label={`Increase servo ${servo.id} goal position by 10`}
+                  disabled={!positionControlsAvailable}
+                  onclick={() => adjustGoalPosition(10)}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <path d="m9 18 6-6-6-6" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
           <input
-            id={`goal-position-${servo.id}`}
-            type="number"
+            class="servo-position-slider"
+            type="range"
             min="0"
             max={MAX_POSITION}
             step="1"
             bind:value={goalPosition}
-            required
-            disabled={!controlsAvailable}
-            aria-label={`Exact goal position for servo ${servo.id}`}
+            disabled={!positionControlsAvailable}
+            aria-label={`Goal position slider for servo ${servo.id}`}
           />
-          <div class="servo-position-buttons" role="group" aria-label={`Adjust goal position for servo ${servo.id}`}>
-            <button
-              class="servo-position-button"
-              type="button"
-              title="Decrease by 10"
-              aria-label={`Decrease servo ${servo.id} goal position by 10`}
-              disabled={!controlsAvailable}
-              onclick={() => adjustGoalPosition(-10)}
-            ><span aria-hidden="true">−10</span></button>
-            <button
-              class="servo-position-button"
-              type="button"
-              title="Center position"
-              aria-label={`Set servo ${servo.id} goal position to center`}
-              disabled={!controlsAvailable}
-              onclick={() => setGoalPosition(CENTER_POSITION)}
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                <circle cx="12" cy="12" r="6" />
-                <path d="M12 2v3m0 14v3M2 12h3m14 0h3" />
-              </svg>
+          <div class="servo-control-settings">
+            <label class="servo-control-field">
+              <span>Speed (0 = max)</span>
+              <input
+                type="number"
+                min="0"
+                max={MAX_SPEED}
+                step="1"
+                bind:value={speed}
+                required
+                disabled={!positionControlsAvailable}
+                aria-label={`Goal speed for servo ${servo.id}`}
+              />
+            </label>
+            <label class="servo-control-field">
+              <span>Acceleration (0 = max)</span>
+              <input
+                type="number"
+                min="0"
+                max={MAX_ACCELERATION}
+                step="1"
+                bind:value={acceleration}
+                required
+                disabled={!positionControlsAvailable}
+                aria-label={`Goal acceleration for servo ${servo.id}`}
+              />
+            </label>
+          </div>
+          <button class="servo-command-button" type="submit" disabled={!positionControlsAvailable}>
+            {pendingCommand === "position" ? "Sending..." : "Move to position"}
+          </button>
+        </form>
+      {:else if servo.mode === CONSTANT_SPEED_MODE || servo.mode === PWM_MODE}
+        <form class="servo-control-form" onsubmit={submitMotorSpeed} oninput={clearCommandMessage}>
+          <div class="servo-control-heading">
+            <h5>{servo.mode === CONSTANT_SPEED_MODE ? "Constant speed" : "PWM motor speed"}</h5>
+            <span>
+              {servo.mode === CONSTANT_SPEED_MODE
+                ? `0 or ±${MIN_CONSTANT_SPEED}-${MAX_MOTOR_SPEED}`
+                : `0 or ±${MIN_PWM_SPEED}-${MAX_PWM_SPEED}`}
+            </span>
+          </div>
+          <div class="servo-control-field">
+            <label for={`motor-speed-${servo.id}`}>Speed</label>
+            <div class="servo-speed-input-row">
+              <input
+                id={`motor-speed-${servo.id}`}
+                type="number"
+                min={servo.mode === CONSTANT_SPEED_MODE ? -MAX_MOTOR_SPEED : -MAX_PWM_SPEED}
+                max={servo.mode === CONSTANT_SPEED_MODE ? MAX_MOTOR_SPEED : MAX_PWM_SPEED}
+                step="1"
+                bind:value={motorSpeed}
+                required
+                disabled={!motorControlsAvailable}
+                aria-label={`Speed for servo ${servo.id}`}
+              />
+              <button
+                class="servo-speed-zero-button"
+                type="button"
+                title="Set speed to zero"
+                aria-label={`Set servo ${servo.id} speed to zero`}
+                disabled={!motorControlsAvailable}
+                onclick={setMotorSpeedToZero}
+              >
+                <MaterialIcon name="stop_circle" />
+              </button>
+            </div>
+          </div>
+          {#if servo.mode === CONSTANT_SPEED_MODE}
+            <div class="servo-control-field">
+              <input
+                class="servo-speed-slider"
+                type="range"
+                min={-SPEED_SLIDER_MAX}
+                max={SPEED_SLIDER_MAX}
+                step="1"
+                value={constantSpeedToSlider(Number(motorSpeed))}
+                disabled={!motorControlsAvailable}
+                aria-label={`Constant speed slider for servo ${servo.id}`}
+                oninput={updateConstantSpeedFromSlider}
+              />
+              <span class="servo-speed-range-labels" aria-hidden="true">
+                <span>CCW</span><span>Stop</span><span>CW</span>
+              </span>
+            </div>
+          {/if}
+          <p class="servo-control-message servo-control-mode-message">
+            {servo.mode === CONSTANT_SPEED_MODE
+              ? "Positive runs clockwise; negative runs counter-clockwise."
+              : "Positive runs counter-clockwise; negative runs clockwise."}
+            Use Stop to halt the motor.
+          </p>
+          <div class="servo-command-actions">
+            <button class="servo-command-button" type="submit" disabled={!motorControlsAvailable}>
+              {pendingCommand === "speed" ? "Sending..." : "Run"}
             </button>
             <button
-              class="servo-position-button"
+              class="servo-command-button servo-command-button-secondary"
               type="button"
-              title="Increase by 10"
-              aria-label={`Increase servo ${servo.id} goal position by 10`}
-              disabled={!controlsAvailable}
-              onclick={() => adjustGoalPosition(10)}
-            ><span aria-hidden="true">+10</span></button>
+              disabled={!stopControlsAvailable}
+              onclick={stopMotor}
+            >Stop</button>
           </div>
-        </div>
-      </div>
-      <input
-        class="servo-position-slider"
-        type="range"
-        min="0"
-        max={MAX_POSITION}
-        step="1"
-        bind:value={goalPosition}
-        disabled={!controlsAvailable}
-        aria-label={`Goal position slider for servo ${servo.id}`}
-      />
-      <div class="servo-control-settings">
-        <label class="servo-control-field">
-          <span>Speed (0 = max)</span>
-          <input
-            type="number"
-            min="0"
-            max={MAX_SPEED}
-            step="1"
-            bind:value={speed}
-            required
-            disabled={!controlsAvailable}
-            aria-label={`Goal speed for servo ${servo.id}`}
-          />
-        </label>
-        <label class="servo-control-field">
-          <span>Acceleration (0 = max)</span>
-          <input
-            type="number"
-            min="0"
-            max={MAX_ACCELERATION}
-            step="1"
-            bind:value={acceleration}
-            required
-            disabled={!controlsAvailable}
-            aria-label={`Goal acceleration for servo ${servo.id}`}
-          />
-        </label>
-      </div>
-      <button class="servo-command-button" type="submit" disabled={!controlsAvailable}>
-        {pendingCommand === "position" ? "Sending..." : "Move to position"}
-      </button>
-    </form>
+        </form>
+      {:else if servo.mode === STEP_MODE}
+        <form class="servo-control-form" onsubmit={submitStep} oninput={clearCommandMessage}>
+          <div class="servo-control-heading">
+            <h5>Relative step</h5>
+            <span>±{MAX_STEP_COUNT} steps</span>
+          </div>
+          <label class="servo-control-field" for={`step-count-${servo.id}`}>
+            <span>Step count</span>
+            <input
+              id={`step-count-${servo.id}`}
+              type="number"
+              min={-MAX_STEP_COUNT}
+              max={MAX_STEP_COUNT}
+              step="1"
+              bind:value={stepCount}
+              required
+              disabled={!stepControlsAvailable}
+              aria-label={`Relative step count for servo ${servo.id}`}
+            />
+          </label>
+          <p class="servo-control-message servo-control-mode-message">
+            Each command moves by this signed step count. Set both angle limits to 0 in servo settings.
+          </p>
+          <div class="servo-control-settings">
+            <label class="servo-control-field">
+              <span>Speed (0 = max)</span>
+              <input
+                type="number"
+                min="0"
+                max={MAX_SPEED}
+                step="1"
+                bind:value={speed}
+                required
+                disabled={!stepControlsAvailable}
+                aria-label={`Step speed for servo ${servo.id}`}
+              />
+            </label>
+            <label class="servo-control-field">
+              <span>Acceleration (0 = max)</span>
+              <input
+                type="number"
+                min="0"
+                max={MAX_ACCELERATION}
+                step="1"
+                bind:value={acceleration}
+                required
+                disabled={!stepControlsAvailable}
+                aria-label={`Step acceleration for servo ${servo.id}`}
+              />
+            </label>
+          </div>
+          <button class="servo-command-button" type="submit" disabled={!stepControlsAvailable}>
+            {pendingCommand === "step" ? "Sending..." : "Move by steps"}
+          </button>
+        </form>
+      {:else}
+        <p class="servo-control-message servo-control-mode-message" role="status">
+          Servo mode {servo.mode} is unsupported. Motion controls are disabled.
+        </p>
+      {/if}
 
-    {#if commandError}
-      <p class="servo-control-message servo-control-error" role="alert">{commandError}</p>
-    {:else if commandSuccess}
-      <p class="servo-control-message" role="status">{commandSuccess}</p>
-    {/if}
+      {#if commandError}
+        <p class="servo-control-message servo-control-error" role="alert">{commandError}</p>
+      {:else if commandSuccess}
+        <p class="servo-control-message" role="status">{commandSuccess}</p>
+      {/if}
     </section>
   {/if}
 </article>

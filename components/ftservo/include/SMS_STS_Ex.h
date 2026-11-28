@@ -76,6 +76,12 @@ public:
 	int ReadEprom(u8 ID, u8 Addr[SMS_STS_EPROM_REGISTER_COUNT], u8 nDat[SMS_STS_EPROM_REGISTER_COUNT]);
 
 	/*
+	 * Unlock the EEPROM, retrying once and verifying the lock register when the
+	 * servo does not acknowledge the write. Returns 1 when unlocked is confirmed.
+	 */
+	int UnlockEpromVerified(u8 ID);
+
+	/*
 	 * Lock the EEPROM, retrying once and falling back to reading the lock
 	 * register back when the servo does not acknowledge the write. Returns 1
 	 * when the lock is acknowledged or confirmed by readback, 0 otherwise.

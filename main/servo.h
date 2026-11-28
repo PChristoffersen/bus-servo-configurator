@@ -23,6 +23,11 @@ inline constexpr uint8_t MAX_SERVO_MODE = 3;
 inline constexpr uint16_t MAX_GOAL_POSITION = 4095;
 inline constexpr uint16_t MAX_GOAL_SPEED = 4095;
 inline constexpr uint8_t MAX_GOAL_ACCELERATION = 254;
+inline constexpr int16_t MIN_CONSTANT_SPEED = 10;
+inline constexpr int16_t MAX_MOTOR_SPEED = 9999;
+inline constexpr int16_t MIN_PWM_SPEED = 50;
+inline constexpr int16_t MAX_PWM_SPEED = 1000;
+inline constexpr int16_t MAX_STEP_COUNT = 32767;
 inline constexpr uint8_t RAM_REGISTER_START_ADDRESS = 0x28;
 inline constexpr uint8_t RAM_REGISTER_END_ADDRESS = 0x46;
 inline constexpr size_t RAM_REGISTER_COUNT =
@@ -39,6 +44,8 @@ struct ServoState {
     uint8_t model_l;
     uint8_t model_h;
     bool model_valid;
+    uint8_t mode;
+    bool mode_valid;
     int32_t position;
     int32_t speed;
     int32_t load;
@@ -114,6 +121,9 @@ esp_err_t get_states(ServoStateArray &states, size_t *count);
 esp_err_t set_torque_enabled(uint8_t servo_id, bool enabled);
 esp_err_t write_position(uint8_t servo_id, uint16_t position, uint16_t speed,
                          uint8_t acceleration);
+esp_err_t write_motor_speed(uint8_t servo_id, int16_t speed);
+esp_err_t write_step(uint8_t servo_id, int16_t step_count, uint16_t speed,
+                     uint8_t acceleration);
 esp_err_t read_eeprom_registers(uint8_t servo_id, EepromRegisterArray *registers);
 esp_err_t update_configuration(uint8_t servo_id,
                                const ServoConfigurationUpdate &update,

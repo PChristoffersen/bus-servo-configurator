@@ -77,10 +77,18 @@
   function isServoTelemetry(value: unknown): value is ServoTelemetry {
     if (typeof value !== "object" || value === null) return false;
     const servo = value as Record<string, unknown>;
+    const hasValidModeState =
+      (typeof servo.mode === "number" &&
+        Number.isInteger(servo.mode) &&
+        servo.mode >= 0 &&
+        servo.mode <= 255 &&
+        typeof servo.mode_valid === "boolean") ||
+      (servo.mode === undefined && servo.mode_valid === undefined);
     return typeof servo.id === "number" &&
       typeof servo.model_l === "number" &&
       typeof servo.model_h === "number" &&
       typeof servo.model_valid === "boolean" &&
+      hasValidModeState &&
       typeof servo.position === "number" &&
       typeof servo.speed === "number" &&
       typeof servo.load === "number" &&
@@ -390,7 +398,9 @@
   {/if}
 
   <footer class="footer">
-    <span>BUS SERVO CONFIGURATOR</span>
-    <span>LOCAL CONTROL LINK <b></b></span>
+    <span>ESP32 servo bus controller</span>
+    <span class:online={connection === "Online"}>
+      {servos.length} {servos.length === 1 ? "servo" : "servos"} on bus · {connection} <b></b>
+    </span>
   </footer>
 </main>

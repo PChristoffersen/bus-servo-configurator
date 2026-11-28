@@ -88,6 +88,36 @@ int SMS_STS_Ex::lockConfirmed(u8 ID, int *ReadResult, u8 *LockValue)
 	return *ReadResult == 1 && *LockValue == 1;
 }
 
+int SMS_STS_Ex::UnlockEpromVerified(u8 ID)
+{
+	if (unLockEprom(ID) == 1) {
+		return 1;
+	}
+
+	u8 lockValue = 1;
+	int lockRead = Read(ID, SMS_STS_LOCK, &lockValue, 1);
+	if (lockRead == 1 && lockValue == 0) {
+		ESP_LOGW(TAG, "EEPROM unlock ACK missing for servo %u; readback confirms unlocked", ID);
+		return 1;
+	}
+
+	if (unLockEprom(ID) == 1) {
+		ESP_LOGW(TAG, "EEPROM unlock retry acknowledged for servo %u", ID);
+		return 1;
+	}
+
+	lockValue = 1;
+	lockRead = Read(ID, SMS_STS_LOCK, &lockValue, 1);
+	if (lockRead == 1 && lockValue == 0) {
+		ESP_LOGW(TAG, "EEPROM unlock ACK missing after retry for servo %u; readback confirms unlocked", ID);
+		return 1;
+	}
+
+	ESP_LOGE(TAG, "Failed to confirm EEPROM unlock for servo %u (read=%d, value=%u)",
+		ID, lockRead, lockValue);
+	return 0;
+}
+
 int SMS_STS_Ex::LockEpromVerified(u8 ID)
 {
 	if (LockEprom(ID) == 1) {

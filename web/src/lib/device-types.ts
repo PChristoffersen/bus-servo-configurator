@@ -6,6 +6,8 @@ export type ServoTelemetry = {
   model_l: number;
   model_h: number;
   model_valid: boolean;
+  mode?: number;
+  mode_valid?: boolean;
   position: number;
   speed: number;
   load: number;
