@@ -1,7 +1,7 @@
 <script lang="ts">
   import MaterialIcon from "./MaterialIcon.svelte";
   import ServoPositionGraphic from "./ServoPositionGraphic.svelte";
-  import type { ConnectionState, ServoTelemetry } from "../lib/device-types";
+  import type { ConnectionState, ServoTelemetry, SniffedField } from "../lib/device-types";
 
   export let servo: ServoTelemetry;
   export let connection: ConnectionState = "Offline";
@@ -24,6 +24,35 @@
   const MIN_PWM_SPEED = 50;
   const MAX_PWM_SPEED = 1000;
   const MAX_STEP_COUNT = 32767;
+  const SNIFF_STALE_MS = 10000;
+
+  type FieldState = "live" | "stale" | "none";
+
+  function fieldState(state: ServoTelemetry, field: SniffedField): FieldState {
+    if (!state.sniffed) return state.telemetry_valid ? "live" : "none";
+    const age = state.field_age_ms?.[field];
+    if (age === undefined) return "none";
+    return age > SNIFF_STALE_MS ? "stale" : "live";
+  }
+
+  function sniffedIndicator(state: ServoTelemetry): { label: string; live: boolean } {
+    if (state.last_seen_age_ms === undefined) return { label: "Waiting for PC", live: false };
+    return state.last_seen_age_ms > SNIFF_STALE_MS
+      ? { label: "Stale", live: false }
+      : { label: "Sniffed", live: true };
+  }
+
+  $: positionState = fieldState(servo, "position");
+  $: speedState = fieldState(servo, "speed");
+  $: loadState = fieldState(servo, "load");
+  $: currentState = fieldState(servo, "current");
+  $: voltageState = fieldState(servo, "voltage");
+  $: temperatureState = fieldState(servo, "temperature");
+  $: torqueState = fieldState(servo, "torque_enabled");
+  $: movingState = fieldState(servo, "moving");
+  $: indicator = servo.sniffed
+    ? sniffedIndicator(servo)
+    : { label: servo.telemetry_valid ? "Live" : "No telemetry", live: servo.telemetry_valid };
 
   let goalPosition = "";
   let speed = "0";
@@ -364,8 +393,9 @@
     </div>
     <div class="servo-card-actions">
       {#if !compactTelemetry}
-        <span class:telemetry-online={servo.telemetry_valid} class="telemetry-indicator">
-          {servo.telemetry_valid ? "Live" : "No telemetry"}
+        <span class:telemetry-online={indicator.live} class="telemetry-indicator"
+          title={servo.sniffed ? "Values are taken from replies to the PC's queries" : undefined}>
+          {indicator.label}
         </span>
       {/if}
       {#if onOpenConfig}
@@ -383,21 +413,21 @@
   </div>
   <div class="servo-telemetry-row" class:with-graphic={showPositionGraphic}>
     <dl class="servo-values">
-      <div><dt>Position</dt><dd>{servo.telemetry_valid ? servo.position : "--"}</dd></div>
-      <div><dt>Speed</dt><dd>{servo.telemetry_valid ? servo.speed : "--"}</dd></div>
-      <div><dt>Load</dt><dd>{servo.telemetry_valid ? servo.load : "--"}</dd></div>
-      <div><dt>Current</dt><dd>{servo.telemetry_valid ? `${(servo.current * 6.5).toFixed(1)} mA` : "--"}</dd></div>
+      <div><dt>Position</dt><dd class:stale={positionState === "stale"}>{positionState !== "none" ? servo.position : "--"}</dd></div>
+      <div><dt>Speed</dt><dd class:stale={speedState === "stale"}>{speedState !== "none" ? servo.speed : "--"}</dd></div>
+      <div><dt>Load</dt><dd class:stale={loadState === "stale"}>{loadState !== "none" ? servo.load : "--"}</dd></div>
+      <div><dt>Current</dt><dd class:stale={currentState === "stale"}>{currentState !== "none" ? `${(servo.current * 6.5).toFixed(1)} mA` : "--"}</dd></div>
       {#if !compactTelemetry}
-        <div><dt>Voltage</dt><dd>{servo.telemetry_valid ? `${(servo.voltage / 10).toFixed(1)} V` : "--"}</dd></div>
-        <div><dt>Temperature</dt><dd>{servo.telemetry_valid ? `${servo.temperature} °C` : "--"}</dd></div>
-        <div><dt>Torque</dt><dd>{servo.telemetry_valid ? (servo.torque_enabled ? "Enabled" : "Disabled") : "--"}</dd></div>
-        <div><dt>Moving</dt><dd>{servo.telemetry_valid ? (servo.moving ? "Yes" : "No") : "--"}</dd></div>
+        <div><dt>Voltage</dt><dd class:stale={voltageState === "stale"}>{voltageState !== "none" ? `${(servo.voltage / 10).toFixed(1)} V` : "--"}</dd></div>
+        <div><dt>Temperature</dt><dd class:stale={temperatureState === "stale"}>{temperatureState !== "none" ? `${servo.temperature} °C` : "--"}</dd></div>
+        <div><dt>Torque</dt><dd class:stale={torqueState === "stale"}>{torqueState !== "none" ? (servo.torque_enabled ? "Enabled" : "Disabled") : "--"}</dd></div>
+        <div><dt>Moving</dt><dd class:stale={movingState === "stale"}>{movingState !== "none" ? (servo.moving ? "Yes" : "No") : "--"}</dd></div>
       {/if}
     </dl>
     {#if showPositionGraphic}
       <div class="servo-position-visual" class:servo-position-visual-large={!compactTelemetry}>
         <ServoPositionGraphic
-          position={servo.telemetry_valid ? servo.position : null}
+          position={positionState !== "none" ? servo.position : null}
           label={`Servo ${servo.id} position`}
         />
       </div>

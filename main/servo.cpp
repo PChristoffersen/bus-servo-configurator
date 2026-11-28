@@ -7,6 +7,7 @@
 #include "sdkconfig.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/event_groups.h>
+#include <freertos/queue.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <driver/uart.h>
@@ -14,6 +15,7 @@
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <nvs.h>
+#include <SCSPacket.h>
 #include <SCServo.h>
 #include <SMS_STS_Ex.h>
 
@@ -72,7 +74,7 @@ static bool bus_metrics_baseline_valid = false;
 static constexpr uint32_t PASSTHROUGH_METRICS_INTERVAL_MS = 250;
 static constexpr uint32_t PASSTHROUGH_READ_TIMEOUT_MS = 20;
 static constexpr uint32_t PASSTHROUGH_STOP_TIMEOUT_MS = 1000;
-static constexpr uint32_t PASSTHROUGH_TASK_STACK_SIZE = 3072;
+static constexpr uint32_t PASSTHROUGH_TASK_STACK_SIZE = 4096;
 static constexpr UBaseType_t PASSTHROUGH_TASK_PRIORITY = 12;
 static constexpr size_t PASSTHROUGH_CHUNK_SIZE = 256;
 static constexpr EventBits_t PASSTHROUGH_TO_SERVO_DONE = BIT0;
@@ -86,6 +88,9 @@ static uart_port_t passthrough_host_port = UART_NUM_MAX;
 static portMUX_TYPE passthrough_counter_mux = portMUX_INITIALIZER_UNLOCKED;
 static uint64_t passthrough_rx_byte_count = 0;
 static uint64_t passthrough_tx_byte_count = 0;
+
+static constexpr UBaseType_t SNIFF_QUEUE_LENGTH = 32;
+static QueueHandle_t sniff_queue = nullptr;
 
  /* --------------------------------------------------------------------------------
  * Private
@@ -315,6 +320,21 @@ static void update_bus_metrics(void)
     xSemaphoreGive(bus_mutex);
 }
 
+static void decode_ram_registers(ServoState *state)
+{
+    const uint8_t *ram = state->ram_registers.data();
+    state->torque_enabled = ram[SMS_STS_TORQUE_ENABLE - SERVO_STATUS_START_ADDRESS] != 0;
+    state->position = decode_status_word(ram, SMS_STS_PRESENT_POSITION_L,
+                                         SMS_STS_POSITION_SIGN_BIT);
+    state->speed = decode_status_word(ram, SMS_STS_PRESENT_SPEED_L, SMS_STS_SPEED_SIGN_BIT);
+    state->load = decode_status_word(ram, SMS_STS_PRESENT_LOAD_L, SMS_STS_LOAD_SIGN_BIT);
+    state->voltage = ram[SMS_STS_PRESENT_VOLTAGE - SERVO_STATUS_START_ADDRESS];
+    state->temperature = ram[SMS_STS_PRESENT_TEMPERATURE - SERVO_STATUS_START_ADDRESS];
+    state->moving = ram[SMS_STS_MOVING - SERVO_STATUS_START_ADDRESS] != 0;
+    state->current = decode_status_word(ram, SMS_STS_PRESENT_CURRENT_L,
+                                        SMS_STS_CURRENT_SIGN_BIT);
+}
+
 static uint32_t next_telemetry_interval_ms(void)
 {
     xSemaphoreTake(bus_mutex, portMAX_DELAY);
@@ -392,23 +412,14 @@ static void poll_telemetry(void)
         for (size_t reg = 0; reg < RAM_REGISTER_COUNT; reg++) {
             state.ram_registers[reg] = response[reg];
         }
-        state.torque_enabled = response[SMS_STS_TORQUE_ENABLE - SERVO_STATUS_START_ADDRESS] != 0;
-        state.position = decode_status_word(response, SMS_STS_PRESENT_POSITION_L,
-                                            SMS_STS_POSITION_SIGN_BIT);
-        state.speed = decode_status_word(response, SMS_STS_PRESENT_SPEED_L,
-                                         SMS_STS_SPEED_SIGN_BIT);
-        state.load = decode_status_word(response, SMS_STS_PRESENT_LOAD_L,
-                                        SMS_STS_LOAD_SIGN_BIT);
-        state.voltage = response[SMS_STS_PRESENT_VOLTAGE - SERVO_STATUS_START_ADDRESS];
-        state.temperature = response[SMS_STS_PRESENT_TEMPERATURE - SERVO_STATUS_START_ADDRESS];
-        state.moving = response[SMS_STS_MOVING - SERVO_STATUS_START_ADDRESS] != 0;
-        state.current = decode_status_word(response, SMS_STS_PRESENT_CURRENT_L,
-                                           SMS_STS_CURRENT_SIGN_BIT);
+        decode_ram_registers(&state);
         state.telemetry_updated_at_ms = static_cast<uint64_t>(esp_timer_get_time() / 1000);
         state.telemetry_valid = true;
     }
     xSemaphoreGive(bus_mutex);
 }
+
+static void process_sniffed_packets(uint32_t duration_ms);
 
 static void telemetry_task(void *)
 {
@@ -422,14 +433,20 @@ static void telemetry_task(void *)
     }
 
     while (true) {
+        if (passthrough_active) {
+            // Bus polling is paused; servo state comes from sniffed PC traffic instead.
+            process_sniffed_packets(PASSTHROUGH_METRICS_INTERVAL_MS);
+            update_bus_metrics();
+            publish_telemetry_update();
+            continue;
+        }
+
         const TickType_t poll_started_at = xTaskGetTickCount();
         poll_telemetry();
         update_bus_metrics();
         publish_telemetry_update();
 
-        // Polling is paused in passthrough; the loop only reports forwarded traffic.
-        const TickType_t interval_ticks = pdMS_TO_TICKS(
-            passthrough_active ? PASSTHROUGH_METRICS_INTERVAL_MS : next_telemetry_interval_ms());
+        const TickType_t interval_ticks = pdMS_TO_TICKS(next_telemetry_interval_ms());
         const TickType_t elapsed_ticks =
             static_cast<TickType_t>(xTaskGetTickCount() - poll_started_at);
         const TickType_t wait_ticks =
@@ -442,6 +459,151 @@ static void telemetry_task(void *)
             if (err != ESP_OK) {
                 ESP_LOGE(TAG, "Requested servo rescan failed: %s", esp_err_to_name(err));
             }
+        }
+    }
+}
+
+/* --------------------------------------------------------------------------------
+ * Passthrough sniffing
+ *
+ * Each forwarding task decodes its direction into packets (SCSPacketDecoder)
+ * and queues them. The telemetry task pairs requests with replies in arrival
+ * order (SCSReplyMatcher) and applies register reads to the servo states.
+ * -------------------------------------------------------------------------------- */
+
+struct SniffPacket {
+    bool from_host;
+    uint32_t at_ms;
+    SCSPacket packet;
+};
+
+struct SniffFieldRange {
+    uint8_t address;
+    uint8_t size;
+};
+
+static constexpr SniffFieldRange SNIFFED_FIELD_RANGES[SNIFFED_FIELD_COUNT] {
+    {SMS_STS_TORQUE_ENABLE, 1},
+    {SMS_STS_PRESENT_POSITION_L, 2},
+    {SMS_STS_PRESENT_SPEED_L, 2},
+    {SMS_STS_PRESENT_LOAD_L, 2},
+    {SMS_STS_PRESENT_VOLTAGE, 1},
+    {SMS_STS_PRESENT_TEMPERATURE, 1},
+    {SMS_STS_MOVING, 1},
+    {SMS_STS_PRESENT_CURRENT_L, 2},
+};
+
+// Only used by the telemetry task, which consumes the sniff queue in order.
+static SCSReplyMatcher sniff_matcher;
+
+static uint32_t sniff_now_ms(void)
+{
+    return static_cast<uint32_t>(esp_timer_get_time() / 1000);
+}
+
+static void feed_sniff_decoder(SCSPacketDecoder *decoder, const uint8_t *bytes, int count,
+                               bool from_host)
+{
+    SniffPacket item;
+    item.from_host = from_host;
+    for (int i = 0; i < count; i++) {
+        if (decoder->feed(bytes[i], &item.packet)) {
+            item.at_ms = sniff_now_ms();
+            // Never block forwarding; a dropped packet only costs a telemetry sample.
+            xQueueSend(sniff_queue, &item, 0);
+        }
+    }
+}
+
+static ServoState *find_or_add_sniffed_servo_locked(uint8_t id)
+{
+    for (size_t i = 0; i < detected_servo_count; i++) {
+        if (detected_servos[i].id == id) {
+            return &detected_servos[i];
+        }
+    }
+    if (id > MAX_ID || detected_servo_count == MAX_DETECTED_SERVOS) {
+        return nullptr;
+    }
+    ServoState &state = detected_servos[detected_servo_count++];
+    state = ServoState{};
+    state.id = id;
+    state.sniffed = true;
+    return &state;
+}
+
+static void apply_sniffed_registers_locked(ServoState *state, uint8_t address,
+                                           const uint8_t *values, uint8_t length,
+                                           uint32_t at_ms)
+{
+    const uint32_t end = static_cast<uint32_t>(address) + length;
+    for (uint32_t reg = address; reg < end; reg++) {
+        if (reg >= RAM_REGISTER_START_ADDRESS && reg <= RAM_REGISTER_END_ADDRESS) {
+            state->ram_registers[reg - RAM_REGISTER_START_ADDRESS] = values[reg - address];
+        }
+    }
+
+    const auto covers = [address, end](uint8_t field_address, uint8_t size) {
+        return address <= field_address && field_address + size <= end;
+    };
+    bool telemetry_changed = false;
+    for (size_t field = 0; field < SNIFFED_FIELD_COUNT; field++) {
+        if (covers(SNIFFED_FIELD_RANGES[field].address, SNIFFED_FIELD_RANGES[field].size)) {
+            state->sniffed_fields |= static_cast<uint8_t>(1U << field);
+            state->sniffed_field_at_ms[field] = at_ms;
+            telemetry_changed = true;
+        }
+    }
+    if (telemetry_changed) {
+        decode_ram_registers(state);
+    }
+    if (covers(SMS_STS_MODEL_L, 2)) {
+        state->model_l = values[SMS_STS_MODEL_L - address];
+        state->model_h = values[SMS_STS_MODEL_L + 1 - address];
+        state->model_valid = true;
+    }
+    if (covers(SMS_STS_MODE, 1)) {
+        state->mode = values[SMS_STS_MODE - address];
+        state->mode_valid = true;
+    }
+}
+
+static void handle_sniffed_reply(const SniffPacket &item)
+{
+    SCSReplyMatch match;
+    if (!sniff_matcher.onReply(item.packet, item.at_ms, &match)) {
+        return;
+    }
+
+    xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    if (passthrough_active) {
+        ServoState *state = find_or_add_sniffed_servo_locked(match.ID);
+        if (state) {
+            state->sniffed_seen_at_ms = item.at_ms;
+            if (match.HasRegisters) {
+                apply_sniffed_registers_locked(state, match.Address, match.Data, match.Length,
+                                               item.at_ms);
+            }
+        }
+    }
+    xSemaphoreGive(bus_mutex);
+}
+
+static void process_sniffed_packets(uint32_t duration_ms)
+{
+    const TickType_t started_at = xTaskGetTickCount();
+    const TickType_t duration = pdMS_TO_TICKS(duration_ms);
+    SniffPacket item;
+    while (passthrough_active) {
+        const TickType_t elapsed = xTaskGetTickCount() - started_at;
+        if (elapsed >= duration ||
+            xQueueReceive(sniff_queue, &item, duration - elapsed) != pdTRUE) {
+            break;
+        }
+        if (item.from_host) {
+            sniff_matcher.onRequest(item.packet, item.at_ms);
+        } else {
+            handle_sniffed_reply(item);
         }
     }
 }
@@ -462,6 +624,7 @@ static void passthrough_task(void *arg)
         route->to_servo ? board::SERVO_UART_PORT : passthrough_host_port;
     uint64_t *counter = route->to_servo ? &passthrough_tx_byte_count : &passthrough_rx_byte_count;
     uint8_t buffer[PASSTHROUGH_CHUNK_SIZE];
+    SCSPacketDecoder decoder;
 
     while (!passthrough_stop_requested) {
         // Block for the first byte, then drain whatever else is already buffered.
@@ -481,6 +644,7 @@ static void passthrough_task(void *arg)
         if (written > 0) {
             add_passthrough_bytes(counter, route->to_servo ? written : length);
         }
+        feed_sniff_decoder(&decoder, buffer, length, route->to_servo);
     }
 
     xEventGroupSetBits(passthrough_events, route->done_bit);
@@ -618,6 +782,8 @@ esp_err_t init(void)
     passthrough_events = xEventGroupCreate();
     ESP_RETURN_ON_FALSE(passthrough_events, ESP_ERR_NO_MEM, TAG,
                         "Failed to create passthrough event group");
+    sniff_queue = xQueueCreate(SNIFF_QUEUE_LENGTH, sizeof(SniffPacket));
+    ESP_RETURN_ON_FALSE(sniff_queue, ESP_ERR_NO_MEM, TAG, "Failed to create sniff queue");
 
     bus.attach(board::SERVO_UART_PORT);
     bus.syncReadRxBuff = nullptr;
@@ -1428,7 +1594,7 @@ esp_err_t request_rescan(void)
 esp_err_t claim_passthrough(uint32_t *baud_rate)
 {
     ESP_RETURN_ON_FALSE(baud_rate, ESP_ERR_INVALID_ARG, TAG, "Passthrough baud output is null");
-    ESP_RETURN_ON_FALSE(bus_mutex && passthrough_events, ESP_ERR_INVALID_STATE, TAG,
+    ESP_RETURN_ON_FALSE(bus_mutex && passthrough_events && sniff_queue, ESP_ERR_INVALID_STATE, TAG,
                         "Servo bus not initialized");
 
     // Holding the mutex guarantees no telemetry or command transaction is in flight.
@@ -1438,8 +1604,17 @@ esp_err_t claim_passthrough(uint32_t *baud_rate)
         return ESP_ERR_INVALID_STATE;
     }
     passthrough_active = true;
-    detected_servos.fill(ServoState{});
-    detected_servo_count = 0;
+    // Keep known servos listed; their values stay unknown until the PC reads them.
+    for (size_t i = 0; i < detected_servo_count; i++) {
+        ServoState &state = detected_servos[i];
+        state.telemetry_valid = false;
+        state.sniffed = true;
+        state.sniffed_fields = 0;
+        state.sniffed_seen_at_ms = 0;
+        state.sniffed_field_at_ms = {};
+    }
+    xQueueReset(sniff_queue);
+    sniff_matcher.reset();
     *baud_rate = configured_baud_rate;
     uart_wait_tx_done(board::SERVO_UART_PORT, pdMS_TO_TICKS(PASSTHROUGH_STOP_TIMEOUT_MS));
     uart_flush_input(board::SERVO_UART_PORT);
@@ -1510,6 +1685,10 @@ esp_err_t stop_passthrough(void)
     uart_flush_input(board::SERVO_UART_PORT);
     reset_bus_metrics_baseline_locked();
     passthrough_active = false;
+    for (size_t i = 0; i < detected_servo_count; i++) {
+        detected_servos[i].sniffed = false;
+        detected_servos[i].telemetry_valid = false;
+    }
     xSemaphoreGive(bus_mutex);
 
     // The host may have changed IDs or settings while it owned the bus.

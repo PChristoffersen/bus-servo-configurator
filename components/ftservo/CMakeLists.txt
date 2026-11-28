@@ -4,8 +4,10 @@
 # implementation in SCSerial.cpp / include/SCSerial.h.
 # SMS_STS_Ex.cpp / include/SMS_STS_Ex.h add register map and protocol
 # helpers for SMS/STS servos on top of the unmodified upstream classes.
+# SCSPacket.cpp / include/SCSPacket.h passively decode observed bus traffic.
 idf_component_register(
     SRCS
+        "SCSPacket.cpp"
         "SCSerial.cpp"
         "SMS_STS_Ex.cpp"
         "FTServo_Arduino/src/SCS.cpp"

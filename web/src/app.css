@@ -301,6 +301,8 @@ h2 {
 
 .servo-values dt { color: var(--muted); font-size: 10px; }
 .servo-values dd { margin: 4px 0 0; color: #263228; font-size: 13px; font-variant-numeric: tabular-nums; }
+.servo-values dd.stale { opacity: 0.45; }
+.passthrough-note { margin-bottom: 18px; }
 
 .servo-controls {
   display: grid;

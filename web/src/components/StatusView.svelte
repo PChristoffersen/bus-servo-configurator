@@ -51,9 +51,17 @@
   </div>
 
   {#if passthroughActive}
-    <p class="servo-empty">Servo passthrough is active. Telemetry polling is paused while the host owns the bus.</p>
-  {:else if servos.length === 0}
-    <p class="servo-empty">No servos detected. Rescan the bus after connecting or powering a servo.</p>
+    <p class="servo-empty passthrough-note">
+      Servo passthrough is active. Values are read from the PC's own queries and are only as
+      fresh as its polling; values not refreshed for 10 seconds are dimmed.
+    </p>
+  {/if}
+  {#if servos.length === 0}
+    <p class="servo-empty">
+      {passthroughActive
+        ? "No servos seen yet. Servos appear when they answer the PC."
+        : "No servos detected. Rescan the bus after connecting or powering a servo."}
+    </p>
   {:else}
     <div class="servo-grid">
       {#each servos as servo (servo.id)}

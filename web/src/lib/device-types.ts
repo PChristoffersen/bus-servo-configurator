@@ -1,6 +1,10 @@
 export type ConnectionState = "Connecting" | "Online" | "Offline" | "Invalid response";
 export type DeviceView = "status" | "servos" | "passthrough" | "settings";
 
+export type SniffedField =
+  "torque_enabled" | "position" | "speed" | "load" |
+  "voltage" | "temperature" | "moving" | "current";
+
 export type ServoTelemetry = {
   id: number;
   model_l: number;
@@ -19,6 +23,10 @@ export type ServoTelemetry = {
   telemetry_valid: boolean;
   telemetry_updated_at_ms: number;
   ram_registers_hex: string;
+  /* Present during servo passthrough: values come only from replies to PC queries. */
+  sniffed?: boolean;
+  last_seen_age_ms?: number;
+  field_age_ms?: Partial<Record<SniffedField, number>>;
 };
 
 export type RegisterValue = {

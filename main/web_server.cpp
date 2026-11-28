@@ -67,6 +67,29 @@ static esp_err_t send_text_frame(httpd_req_t *request, const char *text)
     return httpd_ws_send_frame(request, &frame);
 }
 
+static bool add_sniffed_state(cJSON *item, const servo::ServoState &state)
+{
+    const uint32_t now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000);
+    if (!cJSON_AddBoolToObject(item, "sniffed", true) ||
+        (state.sniffed_seen_at_ms != 0 &&
+         !cJSON_AddNumberToObject(item, "last_seen_age_ms",
+                                  now_ms - state.sniffed_seen_at_ms))) {
+        return false;
+    }
+    cJSON *ages = cJSON_AddObjectToObject(item, "field_age_ms");
+    if (!ages) {
+        return false;
+    }
+    for (size_t field = 0; field < servo::SNIFFED_FIELD_COUNT; field++) {
+        if ((state.sniffed_fields & (1U << field)) &&
+            !cJSON_AddNumberToObject(ages, servo::SNIFFED_FIELD_NAMES[field],
+                                     now_ms - state.sniffed_field_at_ms[field])) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool add_servo_state(cJSON *array, const servo::ServoState &state)
 {
     cJSON *item = cJSON_CreateObject();
@@ -98,6 +121,10 @@ static bool add_servo_state(cJSON *array, const servo::ServoState &state)
         !cJSON_AddNumberToObject(item, "telemetry_updated_at_ms",
                                  static_cast<double>(state.telemetry_updated_at_ms)) ||
         !cJSON_AddStringToObject(item, "ram_registers_hex", ram_registers_hex)) {
+        cJSON_Delete(item);
+        return false;
+    }
+    if (state.sniffed && !add_sniffed_state(item, state)) {
         cJSON_Delete(item);
         return false;
     }
@@ -1206,6 +1233,8 @@ esp_err_t start(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.max_uri_handlers = 18;
+    // Status payloads copy the full servo state array onto the handler stack.
+    config.stack_size = 8192;
     config.max_open_sockets = MAX_OPEN_SOCKETS;
     config.uri_match_fn = httpd_uri_match_wildcard;
     config.lru_purge_enable = true;

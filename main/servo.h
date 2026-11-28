@@ -40,6 +40,24 @@ inline constexpr uint32_t BAUD_RATES[] {
     57600, 38400, 19200, 14400, 9600, 4800
 };
 
+/* Telemetry fields that can be learned from PC traffic during passthrough. */
+enum SniffedField : uint8_t {
+    SNIFFED_TORQUE_ENABLED,
+    SNIFFED_POSITION,
+    SNIFFED_SPEED,
+    SNIFFED_LOAD,
+    SNIFFED_VOLTAGE,
+    SNIFFED_TEMPERATURE,
+    SNIFFED_MOVING,
+    SNIFFED_CURRENT,
+    SNIFFED_FIELD_COUNT,
+};
+
+inline constexpr const char *SNIFFED_FIELD_NAMES[SNIFFED_FIELD_COUNT] {
+    "torque_enabled", "position", "speed", "load",
+    "voltage", "temperature", "moving", "current",
+};
+
 struct ServoState {
     uint8_t id;
     uint8_t model_l;
@@ -58,6 +76,11 @@ struct ServoState {
     bool telemetry_valid;
     uint64_t telemetry_updated_at_ms;
     std::array<uint8_t, RAM_REGISTER_COUNT> ram_registers;
+    /* Passthrough sniffing: values come only from replies to PC queries. */
+    bool sniffed;
+    uint8_t sniffed_fields;  // Bitmask of SniffedField values seen
+    uint32_t sniffed_seen_at_ms;  // Last valid reply, 0 if none yet
+    std::array<uint32_t, SNIFFED_FIELD_COUNT> sniffed_field_at_ms;
 };
 
 struct EepromRegisterValue {
