@@ -2,16 +2,21 @@ idf_component_register(
     SRCS 
         "board.cpp"
         "console.cpp"
+        "display.cpp"
         "main.cpp"
+        "status_led.cpp"
         "wifi.cpp"
     PRIV_REQUIRES
         console
         esp_event
         mdns
+        esp_driver_i2c
         esp_netif
         esp_wifi
+        led_strip
         spi_flash
         nvs_flash
+        u8g2
     INCLUDE_DIRS 
         ""
 )

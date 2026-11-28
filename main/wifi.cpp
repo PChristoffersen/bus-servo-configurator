@@ -1,5 +1,6 @@
 #include "wifi.h"
 
+#include <cstdio>
 #include <cstring>
 
 #include <sdkconfig.h>
@@ -12,6 +13,9 @@
 #include <mdns.h>
 #include <nvs.h>
 
+#include "display.h"
+#include "status_led.h"
+
 namespace wifi {
 
 static constexpr char TAG[] = "wifi";
@@ -23,6 +27,24 @@ static constexpr char MDNS_HOSTNAME_KEY[] = "mdns.hostname";
  * Private
  * -------------------------------------------------------------------------------- */
 
+static void show_wifi_status(const char *status, status_led::WifiStatus led_status,
+                             const esp_ip4_addr_t *ip = nullptr)
+{
+    const esp_err_t led_err = status_led::set_wifi_status(led_status);
+    if (led_err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to update Wi-Fi LED: %s", esp_err_to_name(led_err));
+    }
+
+    char address[16] = {};
+    if (ip) {
+        snprintf(address, sizeof(address), IPSTR, IP2STR(ip));
+    }
+    const esp_err_t err = display::show_status(status, address);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to update display: %s", esp_err_to_name(err));
+    }
+}
+
 static void event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data)
 {
     if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
@@ -30,10 +52,28 @@ static void event_handler(void *arg, esp_event_base_t event_base, int32_t event_
         esp_err_t err = esp_wifi_connect();
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "Reconnect failed: %s", esp_err_to_name(err));
+            show_wifi_status("Wi-Fi: Disconnected", status_led::WifiStatus::Error);
+        } else {
+            show_wifi_status("Wi-Fi: Reconnecting", status_led::WifiStatus::Connecting);
         }
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
         const auto *event = static_cast<const ip_event_got_ip_t *>(event_data);
         ESP_LOGI(TAG, "Station got IP: " IPSTR, IP2STR(&event->ip_info.ip));
+        show_wifi_status("Wi-Fi: Connected", status_led::WifiStatus::Station, &event->ip_info.ip);
+    } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_LOST_IP) {
+        show_wifi_status("Wi-Fi: No IP", status_led::WifiStatus::Connecting);
+    } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_AP_START) {
+        esp_netif_ip_info_t info = {};
+        const esp_err_t err = esp_netif_get_ip_info(static_cast<esp_netif_t *>(arg), &info);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Cannot get AP address: %s", esp_err_to_name(err));
+            show_wifi_status("Wi-Fi: AP", status_led::WifiStatus::AccessPoint);
+        } else {
+            show_wifi_status("Wi-Fi: AP", status_led::WifiStatus::AccessPoint, &info.ip);
+        }
+    } else if (event_base == WIFI_EVENT &&
+               (event_id == WIFI_EVENT_AP_STOP || event_id == WIFI_EVENT_STA_STOP)) {
+        show_wifi_status("Wi-Fi: Stopped", status_led::WifiStatus::Error);
     }
 }
 
@@ -295,15 +335,24 @@ static esp_err_t init_wifi(void)
                             TAG, "Wi-Fi disconnect handler registration failed");
         ESP_RETURN_ON_ERROR(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, event_handler, nullptr),
                             TAG, "IP handler registration failed");
+        ESP_RETURN_ON_ERROR(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_LOST_IP, event_handler, nullptr),
+                            TAG, "Lost IP handler registration failed");
+        ESP_RETURN_ON_ERROR(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_STOP, event_handler, nullptr),
+                            TAG, "Station stop handler registration failed");
         ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "Station mode setup failed");
 
         memcpy(config.sta.ssid, ssid, strlen(ssid));
         memcpy(config.sta.password, password, strlen(password));
         ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_STA, &config), TAG, "Station configuration failed");
+        show_wifi_status("Wi-Fi: Connecting", status_led::WifiStatus::Connecting);
         ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "Wi-Fi start failed");
         ESP_RETURN_ON_ERROR(esp_wifi_connect(), TAG, "Station connection start failed");
         ESP_LOGI(TAG, "Started in station mode");
     } else {
+        ESP_RETURN_ON_ERROR(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_AP_START, event_handler, ap_netif),
+                            TAG, "AP start handler registration failed");
+        ESP_RETURN_ON_ERROR(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_AP_STOP, event_handler, nullptr),
+                            TAG, "AP stop handler registration failed");
         ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_AP), TAG, "Access point mode setup failed");
 
         memcpy(config.ap.ssid, ssid, strlen(ssid));
@@ -487,6 +536,7 @@ void init(void)
     const esp_err_t err = init_wifi();
     if (err == ESP_ERR_NVS_NOT_FOUND) {
         ESP_LOGW(TAG, "Wi-Fi settings are incomplete; Wi-Fi is disabled until configured from the console");
+        show_wifi_status("Wi-Fi: Not configured", status_led::WifiStatus::Error);
         return;
     }
     ESP_ERROR_CHECK(err);

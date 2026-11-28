@@ -1,4 +1,14 @@
 dependencies:
+  espressif/led_strip:
+    component_hash: 027f68f2b57b0dca1d68dff6cc1139d9093825aa808c2bc3ca42bb2ce530fce9
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.2'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 3.1.1
   espressif/mdns:
     component_hash: 2fa43caa78cc170842255bc7bf71f306bc815cae12e9496bfb12372423019ac7
     dependencies:
@@ -13,8 +23,18 @@ dependencies:
     source:
       type: idf
     version: 6.1.1
+  u8g2:
+    component_hash: d14291efe977aa3fd1fe4e5066905b4c29ac98c21a8157e9317311acd08acd74
+    dependencies: []
+    source:
+      git: https://github.com/olikraus/u8g2.git
+      path: .
+      type: git
+    version: a549a13b13b5fd568111557c1dd7ca3d06fbe21a
 direct_dependencies:
+- espressif/led_strip
 - espressif/mdns
-manifest_hash: 3d21aa6de41343955e15dc42b9a1438d3ac016520d4c8ae974324560e66af03c
+- u8g2
+manifest_hash: ba5430154115358b6614292c69f9fd8930c7f1999c46b26c1a48bc3ed8b4aa33
 target: esp32
 version: 3.0.0
