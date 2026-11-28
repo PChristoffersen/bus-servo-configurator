@@ -16,12 +16,15 @@
   };
   let idleTimeoutInput = "";
   let idleTimeoutDisabled = false;
+  let servoBaudRateInput = "";
   let settingsLoading = true;
   let networkSaving = false;
   let displaySaving = false;
+  let servoSaving = false;
   let settingsError = "";
   let networkMessage = "";
   let displayMessage = "";
+  let servoMessage = "";
   let restartPending = false;
   let restartMessage = "";
   let restartMessageTimer: number | undefined;
@@ -82,6 +85,7 @@
       };
       idleTimeoutDisabled = loaded.idle_timeout_seconds === 0;
       idleTimeoutInput = String(loaded.idle_timeout_seconds || loaded.idle_timeout_default_seconds || "");
+      servoBaudRateInput = String(loaded.servo_baud_rate);
     } catch (error) {
       settingsError = error instanceof Error ? error.message : "Unable to load device settings.";
     } finally {
@@ -169,6 +173,54 @@
     }
   }
 
+  async function saveServo(event: SubmitEvent) {
+    event.preventDefault();
+    servoSaving = true;
+    servoMessage = "";
+    const baudRate = Number(servoBaudRateInput);
+    try {
+      const response = await fetch("/api/settings/servo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ servo_baud_rate: baudRate })
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || "Unable to save the servo baud rate.");
+      if (settings) {
+        settings.servo_baud_rate = baudRate;
+        settings.servo_baud_rate_saved = true;
+      }
+      servoMessage = "Servo bus baud rate saved and applied immediately.";
+    } catch (error) {
+      servoMessage = error instanceof Error ? error.message : "Unable to save the servo baud rate.";
+    } finally {
+      servoSaving = false;
+    }
+  }
+
+  async function resetServo() {
+    if (!settings) return;
+    servoSaving = true;
+    servoMessage = "";
+    try {
+      const response = await fetch("/api/settings/servo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ use_default: true })
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || "Unable to restore the configured baud rate.");
+      servoBaudRateInput = String(settings.servo_baud_rate_default);
+      settings.servo_baud_rate = settings.servo_baud_rate_default;
+      settings.servo_baud_rate_saved = false;
+      servoMessage = "Configured default restored and applied.";
+    } catch (error) {
+      servoMessage = error instanceof Error ? error.message : "Unable to restore the configured baud rate.";
+    } finally {
+      servoSaving = false;
+    }
+  }
+
   onMount(() => {
     void loadSettings();
     return () => window.clearTimeout(restartMessageTimer);
@@ -250,41 +302,72 @@
       </form>
     </section>
 
-    <section class="settings-section display-section" aria-labelledby="display-heading">
-      <div class="section-heading">
-        <p class="eyebrow">02 / Screen behavior</p>
-        <h3 id="display-heading">Display</h3>
-      </div>
-      <form class="settings-form" onsubmit={saveDisplay}>
-        <label class="field timeout-field">
-          <span>Idle timeout</span>
-          <span class="number-input-wrap">
-            <input bind:value={idleTimeoutInput} type="number" min="1" max="86400" step="1" required
-              disabled={idleTimeoutDisabled} />
-            <span>seconds</span>
-          </span>
-        </label>
-        <label class="timeout-toggle">
-          <input bind:checked={idleTimeoutDisabled} type="checkbox" />
-          <span>Disable idle timeout</span>
-        </label>
-        <p class="field-caption">Configured default: {settings.idle_timeout_default_seconds} seconds</p>
-        <div class="form-actions display-actions">
-          <button class="primary-button" type="submit" disabled={displaySaving}>
-            {displaySaving ? "Saving..." : "Save timeout"}
-          </button>
-          <button class="text-button" type="button" onclick={() => void resetDisplay()}
-            disabled={displaySaving || !settings.idle_timeout_saved}>
-            Restore default
-          </button>
-          {#if displayMessage}<p class="form-message" role="status">{displayMessage}</p>{/if}
+    <div class="settings-side-column">
+      <section class="settings-section display-section" aria-labelledby="display-heading">
+        <div class="section-heading">
+          <p class="eyebrow">02 / Screen behavior</p>
+          <h3 id="display-heading">Display</h3>
         </div>
-      </form>
-    </section>
+        <form class="settings-form" onsubmit={saveDisplay}>
+          <label class="field timeout-field">
+            <span>Idle timeout</span>
+            <span class="number-input-wrap">
+              <input bind:value={idleTimeoutInput} type="number" min="1" max="86400" step="1" required
+                disabled={idleTimeoutDisabled} />
+              <span>seconds</span>
+            </span>
+          </label>
+          <label class="timeout-toggle">
+            <input bind:checked={idleTimeoutDisabled} type="checkbox" />
+            <span>Disable idle timeout</span>
+          </label>
+          <p class="field-caption">Configured default: {settings.idle_timeout_default_seconds} seconds</p>
+          <div class="form-actions display-actions">
+            <button class="primary-button" type="submit" disabled={displaySaving}>
+              {displaySaving ? "Saving..." : "Save timeout"}
+            </button>
+            <button class="text-button" type="button" onclick={() => void resetDisplay()}
+              disabled={displaySaving || !settings.idle_timeout_saved}>
+              Restore default
+            </button>
+            {#if displayMessage}<p class="form-message" role="status">{displayMessage}</p>{/if}
+          </div>
+        </form>
+      </section>
+      <section class="settings-section servo-section" aria-labelledby="servo-heading">
+        <div class="section-heading">
+          <p class="eyebrow">03 / Servo bus</p>
+          <h3 id="servo-heading">Communication</h3>
+        </div>
+        <form class="settings-form" onsubmit={saveServo}>
+          <label class="field servo-baud-field">
+            <span>Bus baud rate</span>
+            <select bind:value={servoBaudRateInput} required>
+              {#each settings.servo_baud_rates as baudRate}
+                <option value={String(baudRate)}>{baudRate.toLocaleString()} baud</option>
+              {/each}
+            </select>
+          </label>
+          <p class="field-caption">
+            Must match the servos' configured rate. Default: {settings.servo_baud_rate_default.toLocaleString()} baud.
+          </p>
+          <div class="form-actions">
+            <button class="primary-button" type="submit" disabled={servoSaving || settingsLoading}>
+              {servoSaving ? "Saving..." : "Save baud rate"}
+            </button>
+            <button class="text-button" type="button" onclick={() => void resetServo()}
+              disabled={servoSaving || !settings.servo_baud_rate_saved}>
+              Restore default
+            </button>
+            {#if servoMessage}<p class="form-message" role="status">{servoMessage}</p>{/if}
+          </div>
+        </form>
+      </section>
+    </div>
   </div>
   <section class="system-section" aria-labelledby="system-heading">
     <div class="section-heading system-heading">
-      <p class="eyebrow">03 / Device control</p>
+      <p class="eyebrow">04 / Device control</p>
       <h3 id="system-heading">System</h3>
     </div>
     <div class="system-actions">

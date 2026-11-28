@@ -14,7 +14,6 @@
 #include <nvs.h>
 #include <nvs_flash.h>
 
-
 namespace console {
 
 static constexpr char TAG[] = "console";
@@ -201,7 +200,6 @@ static int nvs_erase(int argc, char **argv)
     fflush(stdout);
     esp_restart();
 }
-
 
 
 #if CONFIG_CONSOLE_DEBUG_COMMANDS

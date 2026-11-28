@@ -14,6 +14,7 @@
 #include <freertos/task.h>
 
 #include "idle_manager.h"
+#include "servo.h"
 #include "wifi.h"
 
 namespace web_server {
@@ -150,10 +151,17 @@ static esp_err_t settings_get_handler(httpd_req_t *request)
     uint32_t idle_timeout_seconds = 0;
     uint32_t idle_timeout_default_seconds = 0;
     bool idle_timeout_saved = false;
+    uint32_t servo_baud_rate = 0;
+    uint32_t servo_baud_rate_default = 0;
+    bool servo_baud_rate_saved = false;
     esp_err_t err = wifi::get_settings(&wifi_settings);
     if (err == ESP_OK) {
         err = idle_manager::get_timeout(&idle_timeout_seconds, &idle_timeout_saved,
                                         &idle_timeout_default_seconds);
+    }
+    if (err == ESP_OK) {
+        err = servo::get_baud_rate(&servo_baud_rate, &servo_baud_rate_saved,
+                                   &servo_baud_rate_default);
     }
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Cannot read settings: %s", esp_err_to_name(err));
@@ -174,6 +182,29 @@ static esp_err_t settings_get_handler(httpd_req_t *request)
     cJSON_AddNumberToObject(root, "idle_timeout_seconds", idle_timeout_seconds);
     cJSON_AddNumberToObject(root, "idle_timeout_default_seconds", idle_timeout_default_seconds);
     cJSON_AddBoolToObject(root, "idle_timeout_saved", idle_timeout_saved);
+    cJSON_AddNumberToObject(root, "servo_baud_rate", servo_baud_rate);
+    cJSON_AddNumberToObject(root, "servo_baud_rate_default", servo_baud_rate_default);
+    cJSON_AddBoolToObject(root, "servo_baud_rate_saved", servo_baud_rate_saved);
+
+    cJSON *baud_rates = cJSON_CreateArray();
+    if (!baud_rates) {
+        cJSON_Delete(root);
+        return ESP_ERR_NO_MEM;
+    }
+    for (uint32_t baud_rate : servo::BAUD_RATES) {
+        cJSON *item = cJSON_CreateNumber(baud_rate);
+        if (!item || !cJSON_AddItemToArray(baud_rates, item)) {
+            cJSON_Delete(item);
+            cJSON_Delete(baud_rates);
+            cJSON_Delete(root);
+            return ESP_ERR_NO_MEM;
+        }
+    }
+    if (!cJSON_AddItemToObject(root, "servo_baud_rates", baud_rates)) {
+        cJSON_Delete(baud_rates);
+        cJSON_Delete(root);
+        return ESP_ERR_NO_MEM;
+    }
     return send_json_response(request, root);
 }
 
@@ -247,6 +278,46 @@ static esp_err_t settings_display_handler(httpd_req_t *request)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Display settings save failed: %s", esp_err_to_name(err));
         return send_api_error(request, "500 Internal Server Error", "Unable to save display settings");
+    }
+
+    cJSON *response = cJSON_CreateObject();
+    if (!response) {
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddBoolToObject(response, "ok", true);
+    cJSON_AddBoolToObject(response, "restart_required", false);
+    return send_json_response(request, response);
+}
+
+static esp_err_t settings_servo_handler(httpd_req_t *request)
+{
+    cJSON *root = nullptr;
+    esp_err_t err = read_json_body(request, &root);
+    if (err != ESP_OK) {
+        const bool too_large = err == ESP_ERR_INVALID_SIZE;
+        return send_api_error(request, too_large ? "413 Payload Too Large" : "400 Bad Request",
+                              too_large ? "Settings request is too large" : "Invalid settings request");
+    }
+
+    const cJSON *use_default = cJSON_GetObjectItemCaseSensitive(root, "use_default");
+    if (cJSON_IsTrue(use_default)) {
+        err = servo::reset_baud_rate();
+    } else {
+        const cJSON *baud_rate = cJSON_GetObjectItemCaseSensitive(root, "servo_baud_rate");
+        if (!cJSON_IsNumber(baud_rate) || baud_rate->valuedouble < 0 ||
+            baud_rate->valuedouble > 1000000 ||
+            baud_rate->valuedouble != static_cast<uint32_t>(baud_rate->valuedouble)) {
+            cJSON_Delete(root);
+            return send_api_error(request, "400 Bad Request", "Servo baud rate must be a whole number");
+        }
+        err = servo::set_baud_rate(static_cast<uint32_t>(baud_rate->valuedouble));
+    }
+    cJSON_Delete(root);
+    if (err != ESP_OK) {
+        const bool invalid = err == ESP_ERR_INVALID_ARG;
+        ESP_LOGE(TAG, "Servo baud rate save failed: %s", esp_err_to_name(err));
+        return send_api_error(request, invalid ? "400 Bad Request" : "500 Internal Server Error",
+                              invalid ? "Unsupported servo baud rate" : "Unable to save servo baud rate");
     }
 
     cJSON *response = cJSON_CreateObject();
@@ -332,7 +403,7 @@ static esp_err_t websocket_handler(httpd_req_t *request)
 esp_err_t start(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 8;
+    config.max_uri_handlers = 9;
     config.max_open_sockets = 4;
     config.lru_purge_enable = true;
 
@@ -422,6 +493,18 @@ esp_err_t start(void)
     err = httpd_register_uri_handler(server, &display_settings_uri);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Display settings route registration failed: %s", esp_err_to_name(err));
+        httpd_stop(server);
+        server = nullptr;
+        return err;
+    }
+
+    httpd_uri_t servo_settings_uri = {};
+    servo_settings_uri.uri = "/api/settings/servo";
+    servo_settings_uri.method = HTTP_POST;
+    servo_settings_uri.handler = settings_servo_handler;
+    err = httpd_register_uri_handler(server, &servo_settings_uri);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Servo settings route registration failed: %s", esp_err_to_name(err));
         httpd_stop(server);
         server = nullptr;
         return err;

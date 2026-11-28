@@ -18,11 +18,16 @@ export type DeviceSettings = {
   idle_timeout_seconds: number;
   idle_timeout_default_seconds: number;
   idle_timeout_saved: boolean;
+  servo_baud_rate: number;
+  servo_baud_rate_default: number;
+  servo_baud_rate_saved: boolean;
+  servo_baud_rates: number[];
 };
 
 export type NetworkDraft = Omit<DeviceSettings,
   "sta_password_configured" | "ap_password_configured" |
-  "idle_timeout_seconds" | "idle_timeout_default_seconds" | "idle_timeout_saved"> & {
+  "idle_timeout_seconds" | "idle_timeout_default_seconds" | "idle_timeout_saved" |
+  "servo_baud_rate" | "servo_baud_rate_default" | "servo_baud_rate_saved" | "servo_baud_rates"> & {
   sta_password: string;
   ap_password: string;
 };

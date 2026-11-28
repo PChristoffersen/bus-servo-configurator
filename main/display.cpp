@@ -29,6 +29,10 @@ static char current_ssid[33] = {};
 static char current_address[16] = {};
 static bool power_save_enabled = false;
 
+ /* --------------------------------------------------------------------------------
+ * Private
+ * -------------------------------------------------------------------------------- */
+
 static esp_err_t draw_status_locked(void)
 {
     transfer_error = ESP_OK;

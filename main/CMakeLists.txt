@@ -61,6 +61,7 @@ idf_component_register(
         "display.cpp"
         "idle_manager.cpp"
         "main.cpp"
+        "servo.cpp"
         "status_led.cpp"
         "web_server.cpp"
         "wifi.cpp"
@@ -72,6 +73,8 @@ idf_component_register(
     REQUIRES
         esp_common
         esp_driver_i2c
+        esp_driver_uart
+        ftservo
         hal
         soc
     # Private dependencies

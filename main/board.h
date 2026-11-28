@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <soc/gpio_num.h>
 #include <hal/spi_types.h>
+#include <hal/uart_types.h>
 #include <driver/i2c_master.h>
 
 namespace board {
@@ -17,6 +18,9 @@ constexpr i2c_port_t I2C_PORT       { I2C_NUM_0 };
 
 constexpr gpio_num_t SERVO_RX_PIN   { GPIO_NUM_18 };
 constexpr gpio_num_t SERVO_TX_PIN   { GPIO_NUM_19 };
+constexpr uart_port_t SERVO_UART_PORT { UART_NUM_1 };
+
+constexpr uart_port_t PC_UART_PORT { static_cast<uart_port_t>(CONFIG_ESP_CONSOLE_UART_NUM) };
 
 constexpr gpio_num_t BUTTON_PIN     { GPIO_NUM_0 };
 

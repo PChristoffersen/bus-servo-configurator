@@ -24,6 +24,19 @@ menu "Console"
 
 endmenu
 
+menu "Servo bus"
+
+    config SERVO_BAUD_RATE
+        int "Servo bus baud rate"
+        range 4800 1000000
+        default 1000000
+        help
+            Default baud rate used when no servo baud rate is saved in NVS.
+            Supported rates are 1000000, 500000, 250000, 128000, 115200,
+            76800, 57600, 38400, 19200, 14400, 9600, and 4800.
+
+endmenu
+
 menu "Wi-Fi"
 
     config WIFI_AP_DEFAULT_SSID
