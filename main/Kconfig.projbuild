@@ -1,3 +1,15 @@
+menu "User interface"
+
+    config UI_IDLE_TIMEOUT_SECONDS
+        int "Display and LED idle timeout (seconds)"
+        range 0 86400
+        default 60
+        help
+            Blank the display and dim the Wi-Fi LED after this many seconds
+            without button activity. Set to 0 to disable idle behavior.
+
+endmenu
+
 menu "Console"
 
     config CONSOLE_DEBUG_COMMANDS

@@ -56,8 +56,10 @@ endif()
 idf_component_register(
     SRCS 
         "board.cpp"
+        "button.cpp"
         "console.cpp"
         "display.cpp"
+        "idle_manager.cpp"
         "main.cpp"
         "status_led.cpp"
         "web_server.cpp"
@@ -66,12 +68,19 @@ idf_component_register(
         "${WEB_DIST}"
     EMBED_FILES
         "${WEB_FAVICON}"
+    # Public dependencies
+    REQUIRES
+        esp_common
+        esp_driver_i2c
+        hal
+        soc
+    # Private dependencies
     PRIV_REQUIRES
         console
+        button
         esp_event
         esp_http_server
         mdns
-        esp_driver_i2c
         esp_netif
         esp_timer
         esp_wifi

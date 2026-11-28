@@ -18,6 +18,7 @@ constexpr i2c_port_t I2C_PORT       { I2C_NUM_0 };
 constexpr gpio_num_t SERVO_RX_PIN   { GPIO_NUM_18 };
 constexpr gpio_num_t SERVO_TX_PIN   { GPIO_NUM_19 };
 
+constexpr gpio_num_t BUTTON_PIN     { GPIO_NUM_0 };
 
 
 esp_err_t init(void);

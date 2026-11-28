@@ -13,5 +13,7 @@ enum class WifiStatus {
 
 esp_err_t init(void);
 esp_err_t set_wifi_status(WifiStatus status);
+esp_err_t set_idle(bool idle);
+esp_err_t set_activity_led(bool enabled);
 
 }

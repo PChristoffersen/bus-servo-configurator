@@ -1,5 +1,6 @@
 #include "display.h"
 
+#include <cstdio>
 #include <cstring>
 
 #include <driver/i2c_master.h>
@@ -23,6 +24,33 @@ static i2c_master_dev_handle_t device = nullptr;
 static SemaphoreHandle_t mutex = nullptr;
 static u8g2_t screen;
 static esp_err_t transfer_error = ESP_OK;
+static char current_status[64] = {};
+static char current_ssid[33] = {};
+static char current_address[16] = {};
+static bool power_save_enabled = false;
+
+static esp_err_t draw_status_locked(void)
+{
+    transfer_error = ESP_OK;
+    u8g2_ClearBuffer(&screen);
+    u8g2_SetFont(&screen, u8g2_font_5x7_tf);
+    u8g2_DrawStr(&screen, 0, 7, current_status);
+
+    char ssid_line[28] = {};
+    const char *ssid_suffix = strlen(current_ssid) > 14 ? "..." : "";
+    snprintf(ssid_line, sizeof(ssid_line), "SSID: %.14s%s", current_ssid, ssid_suffix);
+    u8g2_DrawStr(&screen, 0, 15, ssid_line);
+
+    char address_line[20] = {};
+    if (current_address[0] == '\0') {
+        snprintf(address_line, sizeof(address_line), "IP: <none>");
+    } else {
+        snprintf(address_line, sizeof(address_line), "IP: %s", current_address);
+    }
+    u8g2_DrawStr(&screen, 0, 23, address_line);
+    u8g2_SendBuffer(&screen);
+    return transfer_error;
+}
 
 static uint8_t i2c_callback(u8x8_t *, uint8_t message, uint8_t length, void *data)
 {
@@ -106,12 +134,12 @@ esp_err_t init(void)
     u8g2_InitDisplay(&screen);
     u8g2_SetPowerSave(&screen, 0);
     ESP_RETURN_ON_ERROR(transfer_error, TAG, "Display initialization failed");
-    return show_status("Starting...", "");
+    return show_status("Starting...", "", "");
 }
 
-esp_err_t show_status(const char *status, const char *address)
+esp_err_t show_status(const char *status, const char *ssid, const char *address)
 {
-    if (!status || !address) {
+    if (!status || !ssid || !address) {
         return ESP_ERR_INVALID_ARG;
     }
     if (!mutex || !device) {
@@ -119,14 +147,48 @@ esp_err_t show_status(const char *status, const char *address)
     }
 
     xSemaphoreTake(mutex, portMAX_DELAY);
+    snprintf(current_status, sizeof(current_status), "%s", status);
+    snprintf(current_ssid, sizeof(current_ssid), "%s", ssid);
+    snprintf(current_address, sizeof(current_address), "%s", address);
+    const esp_err_t result = power_save_enabled ? ESP_OK : draw_status_locked();
+    xSemaphoreGive(mutex);
+    return result;
+}
+
+esp_err_t set_power_save(bool enabled)
+{
+    if (!mutex || !device) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    xSemaphoreTake(mutex, portMAX_DELAY);
+    if (power_save_enabled == enabled) {
+        xSemaphoreGive(mutex);
+        return ESP_OK;
+    }
+
     transfer_error = ESP_OK;
-    u8g2_ClearBuffer(&screen);
-    u8g2_SetFont(&screen, u8g2_font_6x10_tf);
-    u8g2_DrawStr(&screen, 0, 9, "FTServo Tester");
-    u8g2_DrawStr(&screen, 0, 20, status);
-    u8g2_DrawStr(&screen, 0, 31, address);
-    u8g2_SendBuffer(&screen);
-    const esp_err_t result = transfer_error;
+    esp_err_t result = ESP_OK;
+    if (enabled) {
+        u8g2_ClearBuffer(&screen);
+        u8g2_SendBuffer(&screen);
+        result = transfer_error;
+        if (result == ESP_OK) {
+            transfer_error = ESP_OK;
+            u8g2_SetPowerSave(&screen, 1);
+            result = transfer_error;
+        }
+    } else {
+        u8g2_SetPowerSave(&screen, 0);
+        result = transfer_error;
+        if (result == ESP_OK) {
+            result = draw_status_locked();
+        }
+    }
+
+    if (result == ESP_OK) {
+        power_save_enabled = enabled;
+    }
     xSemaphoreGive(mutex);
     return result;
 }
