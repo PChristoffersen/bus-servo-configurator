@@ -1,32 +1,50 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import DeviceHeader from "./components/DeviceHeader.svelte";
+  import SettingsView from "./components/SettingsView.svelte";
+  import StatusView from "./components/StatusView.svelte";
+  import type { ConnectionState, DeviceView, StatusMessage } from "./lib/device-types";
 
-  type ConnectionState = "Connecting" | "Online" | "Offline" | "Invalid response";
-  type StatusMessage = {
-    type: "status";
-    uptime_ms: number;
-    free_heap_bytes: number;
-  };
-
+  let activeView: DeviceView = "status";
+  let settingsMounted = false;
   let connection: ConnectionState = "Connecting";
   let uptimeMs: number | null = null;
   let freeHeapBytes: number | null = null;
   let responseMs: number | null = null;
+  let restartPending = false;
+  let restartMessage = "";
+  let restartMessageTimer: number | undefined;
 
-  function formatUptime(milliseconds: number | null): string {
-    if (milliseconds === null) return "--";
-    const seconds = Math.floor(milliseconds / 1000);
-    const days = Math.floor(seconds / 86400);
-    const hours = Math.floor((seconds % 86400) / 3600);
-    const minutes = Math.floor((seconds % 3600) / 60);
-    const remainder = seconds % 60;
-    return days > 0
-      ? `${days}d ${hours}h ${minutes}m`
-      : `${hours}h ${minutes}m ${remainder}s`;
+  function openView(view: DeviceView) {
+    activeView = view;
+    if (view === "settings") settingsMounted = true;
   }
 
-  function formatHeap(bytes: number | null): string {
-    return bytes === null ? "--" : `${(bytes / 1024).toFixed(1)} KB`;
+  function setRestartMessage(message: string, clearAfterMs?: number) {
+    window.clearTimeout(restartMessageTimer);
+    restartMessageTimer = undefined;
+    restartMessage = message;
+    if (clearAfterMs !== undefined) {
+      restartMessageTimer = window.setTimeout(() => {
+        restartMessage = "";
+        restartMessageTimer = undefined;
+      }, clearAfterMs);
+    }
+  }
+
+  async function restartDevice() {
+    if (!window.confirm("Restart the device now?")) return;
+    restartPending = true;
+    setRestartMessage("");
+    try {
+      const response = await fetch("/api/system/restart", { method: "POST" });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || "Unable to restart the device.");
+      setRestartMessage("Restart requested. Waiting for the device to reconnect.");
+    } catch (error) {
+      restartPending = false;
+      setRestartMessage(error instanceof Error ? error.message : "Unable to restart the device.");
+    }
   }
 
   function isStatusMessage(value: unknown): value is StatusMessage {
@@ -60,6 +78,10 @@
 
       currentSocket.addEventListener("open", () => {
         connection = "Online";
+        if (restartPending) {
+          restartPending = false;
+          setRestartMessage("Device restarted.", 5000);
+        }
         requestStatus();
         pollTimer = window.setInterval(requestStatus, 2000);
       });
@@ -94,65 +116,31 @@
       active = false;
       window.clearInterval(pollTimer);
       window.clearTimeout(reconnectTimer);
+      window.clearTimeout(restartMessageTimer);
       socket?.close();
     };
   });
 </script>
 
 <svelte:head>
-  <meta name="description" content="Live status for the FTServo Tester device." />
+  <meta name="description" content="Live status and settings for the Bus Servo Configurator." />
 </svelte:head>
 
 <main class="shell">
-  <header class="topbar">
-    <div class="brand">
-      <div class="brand-mark" aria-hidden="true">FT</div>
-      <div>
-        <p class="eyebrow">Bench instrument / 01</p>
-        <h1>Smart Bus Servo <span>Tester</span></h1>
-      </div>
-    </div>
-    <div class="connection" class:online={connection === "Online"} aria-live="polite">
-      <span class="connection-dot"></span>
-      {connection}
-    </div>
-  </header>
+  <DeviceHeader {activeView} {connection} onViewChange={openView} />
 
-  <section class="intro" aria-labelledby="page-heading">
-    <div class="intro-copy">
-      <p class="eyebrow">Device link</p>
-      <h2 id="page-heading">Instrument<br />status</h2>
-      <p class="summary">A live view of the controller, delivered over its local WebSocket link.</p>
-    </div>
-    <div class="signal-art" aria-hidden="true">
-      <div class="signal-ring ring-one"></div>
-      <div class="signal-ring ring-two"></div>
-      <div class="signal-ring ring-three"></div>
-      <div class="signal-core"><span></span></div>
-      <div class="signal-label">WS <i>·</i> 01</div>
-    </div>
-  </section>
+  {#if activeView === "status"}
+    <StatusView {uptimeMs} {freeHeapBytes} {responseMs} />
+  {/if}
 
-  <section class="readings" aria-label="Device readings">
-    <article class="reading">
-      <p class="reading-label"><span class="index">01</span> Uptime</p>
-      <p class="reading-value">{formatUptime(uptimeMs)}</p>
-      <p class="reading-note">Since last boot</p>
-    </article>
-    <article class="reading">
-      <p class="reading-label"><span class="index">02</span> Free heap</p>
-      <p class="reading-value">{formatHeap(freeHeapBytes)}</p>
-      <p class="reading-note">Available memory</p>
-    </article>
-    <article class="reading">
-      <p class="reading-label"><span class="index">03</span> Round trip</p>
-      <p class="reading-value">{responseMs === null ? "--" : `${responseMs} ms`}</p>
-      <p class="reading-note">Last status response</p>
-    </article>
-  </section>
+  {#if settingsMounted}
+    <div hidden={activeView !== "settings"}>
+      <SettingsView {restartPending} {restartMessage} onRestart={restartDevice} />
+    </div>
+  {/if}
 
   <footer class="footer">
-    <span>FTSERVO TESTER</span>
+    <span>BUS SERVO CONFIGURATOR</span>
     <span>LOCAL CONTROL LINK <b></b></span>
   </footer>
 </main>

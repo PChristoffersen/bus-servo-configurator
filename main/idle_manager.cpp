@@ -30,6 +30,7 @@ static constexpr char IDLE_TIMEOUT_KEY[] = "idle_timeout";
 static constexpr uint32_t MAX_IDLE_TIMEOUT_SECONDS = 86400;
 static TaskHandle_t task_handle = nullptr;
 static QueueHandle_t timeout_queue = nullptr;
+static portMUX_TYPE timeout_mux = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t configured_timeout_seconds = CONFIG_UI_IDLE_TIMEOUT_SECONDS;
 static bool timeout_saved_in_nvs = false;
 
@@ -102,8 +103,10 @@ static esp_err_t clear_timeout(void)
 
 static void apply_timeout(uint32_t seconds, bool saved_in_nvs)
 {
+    portENTER_CRITICAL(&timeout_mux);
     configured_timeout_seconds = seconds;
     timeout_saved_in_nvs = saved_in_nvs;
+    portEXIT_CRITICAL(&timeout_mux);
     xQueueOverwrite(timeout_queue, &seconds);
     xTaskNotifyGive(task_handle);
 }
@@ -127,7 +130,10 @@ static void set_idle_mode(bool idle, bool *is_idle)
 
 static void idle_task(void *)
 {
-    uint32_t timeout_seconds = configured_timeout_seconds;
+    uint32_t timeout_seconds = 0;
+    portENTER_CRITICAL(&timeout_mux);
+    timeout_seconds = configured_timeout_seconds;
+    portEXIT_CRITICAL(&timeout_mux);
     TickType_t last_activity = xTaskGetTickCount();
     bool is_idle = false;
 
@@ -164,8 +170,12 @@ static void idle_task(void *)
 static int idle_timeout_command(int argc, char **argv)
 {
     if (argc == 1) {
-        printf("Idle timeout: %" PRIu32 " seconds (%s)\n", configured_timeout_seconds,
-             timeout_saved_in_nvs ? "saved in NVS" : "configured default");
+        uint32_t seconds = 0;
+        uint32_t default_seconds = 0;
+        bool saved_in_nvs = false;
+        get_timeout(&seconds, &saved_in_nvs, &default_seconds);
+        printf("Idle timeout: %" PRIu32 " seconds (%s)\n", seconds,
+               saved_in_nvs ? "saved in NVS" : "configured default");
         return 0;
     }
     if (argc != 2) {
@@ -174,12 +184,11 @@ static int idle_timeout_command(int argc, char **argv)
     }
 
     if (strcmp(argv[1], "default") == 0) {
-        const esp_err_t err = clear_timeout();
+        const esp_err_t err = reset_timeout();
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "Failed to clear saved idle timeout: %s", esp_err_to_name(err));
             return 1;
         }
-        apply_timeout(CONFIG_UI_IDLE_TIMEOUT_SECONDS, false);
         printf("Idle timeout restored to configured default: %d seconds\n", CONFIG_UI_IDLE_TIMEOUT_SECONDS);
         return 0;
     }
@@ -204,12 +213,11 @@ static int idle_timeout_command(int argc, char **argv)
     }
 
     const uint32_t seconds = static_cast<uint32_t>(parsed_seconds);
-    const esp_err_t err = save_timeout(seconds);
+    const esp_err_t err = set_timeout(seconds);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to save idle timeout: %s", esp_err_to_name(err));
         return 1;
     }
-    apply_timeout(seconds, true);
     printf("Idle timeout saved: %" PRIu32 " seconds%s\n", seconds,
            seconds == 0 ? " (disabled)" : "");
     return 0;
@@ -266,6 +274,51 @@ void notify_activity(void)
     if (task_handle) {
         xTaskNotifyGive(task_handle);
     }
+}
+
+esp_err_t get_timeout(uint32_t *seconds, bool *saved_in_nvs, uint32_t *default_seconds)
+{
+    if (!seconds || !saved_in_nvs || !default_seconds) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    portENTER_CRITICAL(&timeout_mux);
+    *seconds = configured_timeout_seconds;
+    *saved_in_nvs = timeout_saved_in_nvs;
+    *default_seconds = CONFIG_UI_IDLE_TIMEOUT_SECONDS;
+    portEXIT_CRITICAL(&timeout_mux);
+    return ESP_OK;
+}
+
+esp_err_t set_timeout(uint32_t seconds)
+{
+    if (seconds > MAX_IDLE_TIMEOUT_SECONDS) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!task_handle || !timeout_queue) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    const esp_err_t err = save_timeout(seconds);
+    if (err != ESP_OK) {
+        return err;
+    }
+    apply_timeout(seconds, true);
+    return ESP_OK;
+}
+
+esp_err_t reset_timeout(void)
+{
+    if (!task_handle || !timeout_queue) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    const esp_err_t err = clear_timeout();
+    if (err != ESP_OK) {
+        return err;
+    }
+    apply_timeout(CONFIG_UI_IDLE_TIMEOUT_SECONDS, false);
+    return ESP_OK;
 }
 
 }

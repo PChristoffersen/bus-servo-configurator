@@ -81,6 +81,7 @@ idf_component_register(
         esp_event
         esp_http_server
         mdns
+        cjson
         esp_netif
         esp_timer
         esp_wifi

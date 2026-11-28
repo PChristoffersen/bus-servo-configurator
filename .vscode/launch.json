@@ -16,16 +16,6 @@
     {
       "type": "node-terminal",
       "request": "launch",
-      "name": "Svelte: Run locally (mock device)",
-      "command": "npm run dev:mock",
-      "cwd": "${workspaceFolder}/web",
-      "env": {
-        "VITE_WS_PROXY_TARGET": "ws://127.0.0.1:4174"
-      }
-    },
-    {
-      "type": "node-terminal",
-      "request": "launch",
       "name": "Svelte: Build production bundle",
       "command": "npm run build",
       "cwd": "${workspaceFolder}/web"

@@ -104,6 +104,32 @@ static esp_err_t read_setting(nvs_handle_t handle, const char *key, char *value,
     return nvs_get_str(handle, key, value, &length);
 }
 
+static esp_err_t read_setting_or_default(nvs_handle_t handle, const char *key, char *value,
+                                         size_t size, const char *default_value)
+{
+    const esp_err_t err = read_setting(handle, key, value, size);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        snprintf(value, size, "%s", default_value);
+        return ESP_OK;
+    }
+    return err;
+}
+
+static esp_err_t nvs_string_exists(nvs_handle_t handle, const char *key, bool *exists)
+{
+    size_t length = 0;
+    const esp_err_t err = nvs_get_str(handle, key, nullptr, &length);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        *exists = false;
+        return ESP_OK;
+    }
+    if (err == ESP_OK) {
+        *exists = true;
+        return ESP_OK;
+    }
+    return err;
+}
+
 static bool is_valid_mdns_hostname(const char *hostname)
 {
     const size_t length = strlen(hostname);
@@ -188,7 +214,7 @@ static esp_err_t init_mdns(const char *hostname)
 {
     ESP_RETURN_ON_ERROR(mdns_init(), TAG, "mDNS initialization failed");
     ESP_RETURN_ON_ERROR(mdns_hostname_set(hostname), TAG, "mDNS hostname setup failed");
-    ESP_RETURN_ON_ERROR(mdns_instance_name_set("FTServo Tester"), TAG, "mDNS instance name setup failed");
+    ESP_RETURN_ON_ERROR(mdns_instance_name_set("Bus Servo Configurator"), TAG, "mDNS instance name setup failed");
     ESP_LOGI(TAG, "mDNS hostname: %s.local", hostname);
     return ESP_OK;
 }
@@ -555,6 +581,129 @@ esp_err_t init(void)
         show_wifi_status("WIFI NOT CONFIGURED", status_led::WifiStatus::Error);
         return ESP_OK;
     }
+    return err;
+}
+
+esp_err_t get_settings(Settings *settings)
+{
+    if (!settings) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    memset(settings, 0, sizeof(*settings));
+    snprintf(settings->mode, sizeof(settings->mode), "ap");
+    snprintf(settings->ap_ssid, sizeof(settings->ap_ssid), "%s", CONFIG_WIFI_AP_DEFAULT_SSID);
+    snprintf(settings->mdns_hostname, sizeof(settings->mdns_hostname), "%s", CONFIG_WIFI_MDNS_DEFAULT_HOSTNAME);
+    settings->ap_password_configured = strlen(CONFIG_WIFI_AP_DEFAULT_PASSWORD) >= 8 &&
+                                       strlen(CONFIG_WIFI_AP_DEFAULT_PASSWORD) <= 63;
+
+    nvs_handle_t nvs = 0;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        return ESP_OK;
+    }
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    err = read_setting_or_default(nvs, "mode", settings->mode, sizeof(settings->mode), "ap");
+    if (err == ESP_OK) {
+        err = read_setting_or_default(nvs, "sta.ssid", settings->sta_ssid, sizeof(settings->sta_ssid), "");
+    }
+    if (err == ESP_OK) {
+        err = read_setting_or_default(nvs, "ap.ssid", settings->ap_ssid, sizeof(settings->ap_ssid),
+                                      CONFIG_WIFI_AP_DEFAULT_SSID);
+    }
+    if (err == ESP_OK) {
+        err = read_setting_or_default(nvs, AP_SUBNET_KEY, settings->ap_subnet, sizeof(settings->ap_subnet), "");
+    }
+    if (err == ESP_OK) {
+        err = read_setting_or_default(nvs, MDNS_HOSTNAME_KEY, settings->mdns_hostname,
+                                      sizeof(settings->mdns_hostname), CONFIG_WIFI_MDNS_DEFAULT_HOSTNAME);
+    }
+    if (err == ESP_OK && settings->mdns_hostname[0] == '\0') {
+        snprintf(settings->mdns_hostname, sizeof(settings->mdns_hostname), "%s", CONFIG_WIFI_MDNS_DEFAULT_HOSTNAME);
+    }
+    if (err == ESP_OK) {
+        err = nvs_string_exists(nvs, "sta.password", &settings->sta_password_configured);
+    }
+    if (err == ESP_OK) {
+        bool saved_ap_password = false;
+        err = nvs_string_exists(nvs, "ap.password", &saved_ap_password);
+        settings->ap_password_configured = saved_ap_password || settings->ap_password_configured;
+    }
+    nvs_close(nvs);
+    return err;
+}
+
+esp_err_t save_settings(const Settings *settings, const char *sta_password, const char *ap_password)
+{
+    if (!settings) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    const size_t mode_length = strnlen(settings->mode, sizeof(settings->mode));
+    const size_t sta_ssid_length = strnlen(settings->sta_ssid, sizeof(settings->sta_ssid));
+    const size_t ap_ssid_length = strnlen(settings->ap_ssid, sizeof(settings->ap_ssid));
+    const size_t subnet_length = strnlen(settings->ap_subnet, sizeof(settings->ap_subnet));
+    const size_t hostname_length = strnlen(settings->mdns_hostname, sizeof(settings->mdns_hostname));
+    if (mode_length == sizeof(settings->mode) || sta_ssid_length == sizeof(settings->sta_ssid) ||
+        ap_ssid_length == sizeof(settings->ap_ssid) || subnet_length == sizeof(settings->ap_subnet) ||
+        hostname_length == sizeof(settings->mdns_hostname)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    const bool station_mode = strcmp(settings->mode, "sta") == 0;
+    const bool access_point_mode = strcmp(settings->mode, "ap") == 0;
+    if ((!station_mode && !access_point_mode) || (station_mode && sta_ssid_length == 0) ||
+        (access_point_mode && ap_ssid_length == 0) || (hostname_length > 0 && !is_valid_mdns_hostname(settings->mdns_hostname))) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (subnet_length > 0) {
+        esp_netif_ip_info_t ip_info = {};
+        if (parse_ap_subnet(settings->ap_subnet, &ip_info) != ESP_OK) {
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
+    if (sta_password && strlen(sta_password) > 63) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (ap_password && ap_password[0] != '\0' &&
+        (strlen(ap_password) < 8 || strlen(ap_password) > 63)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    nvs_handle_t nvs = 0;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    bool sta_password_exists = false;
+    bool ap_password_exists = false;
+    err = nvs_string_exists(nvs, "sta.password", &sta_password_exists);
+    if (err == ESP_OK) {
+        err = nvs_string_exists(nvs, "ap.password", &ap_password_exists);
+    }
+    if (err == ESP_OK && station_mode && !sta_password && !sta_password_exists) {
+        err = ESP_ERR_INVALID_ARG;
+    }
+    if (err == ESP_OK && access_point_mode && !ap_password_exists && !ap_password &&
+        (strlen(CONFIG_WIFI_AP_DEFAULT_PASSWORD) < 8 || strlen(CONFIG_WIFI_AP_DEFAULT_PASSWORD) > 63)) {
+        err = ESP_ERR_INVALID_ARG;
+    }
+
+    if (err == ESP_OK) err = nvs_set_str(nvs, "mode", settings->mode);
+    if (err == ESP_OK) err = nvs_set_str(nvs, "sta.ssid", settings->sta_ssid);
+    if (err == ESP_OK) err = nvs_set_str(nvs, "ap.ssid", settings->ap_ssid);
+    if (err == ESP_OK) err = nvs_set_str(nvs, AP_SUBNET_KEY, settings->ap_subnet);
+    if (err == ESP_OK) err = nvs_set_str(nvs, MDNS_HOSTNAME_KEY, settings->mdns_hostname);
+    if (err == ESP_OK && sta_password) err = nvs_set_str(nvs, "sta.password", sta_password);
+    if (err == ESP_OK && ap_password && ap_password[0] != '\0') {
+        err = nvs_set_str(nvs, "ap.password", ap_password);
+    }
+    if (err == ESP_OK) err = nvs_commit(nvs);
+    nvs_close(nvs);
     return err;
 }
 

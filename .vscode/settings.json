@@ -12,7 +12,7 @@
     "clangd.arguments": [
       "--background-index",
       "--query-driver=**",
-      "--compile-commands-dir=/workspaces/ftservo-tester/build"
+      "--compile-commands-dir=${workspaceFolder}/build"
     ],
     "idf.flashType": "UART"
 }

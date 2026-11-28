@@ -12,6 +12,10 @@ export default defineConfig(({ mode }) => {
     server: {
       host: "0.0.0.0",
       proxy: {
+        "/api": {
+          target: wsProxyTarget.replace(/^ws:/, "http:").replace(/^wss:/, "https:"),
+          changeOrigin: true
+        },
         "/ws": {
           target: wsProxyTarget,
           ws: true

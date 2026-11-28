@@ -19,8 +19,8 @@ namespace console {
 
 static constexpr char TAG[] = "console";
 
-#define PROMPT_STR "ftservo"
-#define CONSOLE_MAX_COMMAND_LINE_LENGTH 512
+#define PROMPT_STR "configurator"
+#define CONSOLE_MAX_COMMAND_LINE_LENGTH 256
 
 static esp_console_repl_t *repl = nullptr;
 

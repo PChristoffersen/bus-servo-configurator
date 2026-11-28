@@ -41,7 +41,7 @@ menu "Wi-Fi"
 
     config WIFI_MDNS_DEFAULT_HOSTNAME
         string "Default mDNS hostname"
-        default "ftservo-tester"
+        default "bus-servo-configurator"
         help
             Hostname announced by mDNS when mdns.hostname is not stored in NVS.
             Enter a single DNS label without the .local suffix.

@@ -3,17 +3,26 @@
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 
+#include <cJSON.h>
 #include <esp_http_server.h>
 #include <esp_log.h>
 #include <esp_system.h>
 #include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+
+#include "idle_manager.h"
+#include "wifi.h"
 
 namespace web_server {
 
 static constexpr char TAG[] = "web_server";
 static constexpr size_t MAX_WS_MESSAGE_SIZE = 16;
+static constexpr size_t MAX_SETTINGS_BODY_SIZE = 1024;
 static httpd_handle_t server = nullptr;
+static bool restart_scheduled = false;
 
 extern const uint8_t index_html_start[] asm("_binary_index_html_start");
 extern const uint8_t index_html_end[] asm("_binary_index_html_end");
@@ -50,6 +59,233 @@ static esp_err_t send_text_frame(httpd_req_t *request, const char *text)
     frame.payload = reinterpret_cast<uint8_t *>(const_cast<char *>(text));
     frame.len = strlen(text);
     return httpd_ws_send_frame(request, &frame);
+}
+
+static esp_err_t send_json_response(httpd_req_t *request, cJSON *root)
+{
+    if (!root) {
+        return ESP_ERR_NO_MEM;
+    }
+    char *payload = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!payload) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    httpd_resp_set_type(request, "application/json; charset=utf-8");
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    const esp_err_t err = httpd_resp_send(request, payload, HTTPD_RESP_USE_STRLEN);
+    cJSON_free(payload);
+    return err;
+}
+
+static esp_err_t send_api_error(httpd_req_t *request, const char *status, const char *message)
+{
+    cJSON *root = cJSON_CreateObject();
+    if (!root) {
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddStringToObject(root, "error", message);
+    httpd_resp_set_status(request, status);
+    return send_json_response(request, root);
+}
+
+static esp_err_t read_json_body(httpd_req_t *request, cJSON **root)
+{
+    if (!root || request->content_len == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (request->content_len > MAX_SETTINGS_BODY_SIZE) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    const size_t body_size = request->content_len;
+    char *body = static_cast<char *>(calloc(body_size + 1, 1));
+    if (!body) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    size_t received = 0;
+    while (received < body_size) {
+        const int result = httpd_req_recv(request, body + received, body_size - received);
+        if (result <= 0) {
+            free(body);
+            return ESP_FAIL;
+        }
+        received += result;
+    }
+
+    *root = cJSON_ParseWithLength(body, body_size);
+    free(body);
+    return *root ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+
+static bool copy_json_string(const cJSON *root, const char *key, char *value, size_t size)
+{
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(root, key);
+    if (!cJSON_IsString(item) || !item->valuestring || strlen(item->valuestring) >= size) {
+        return false;
+    }
+    snprintf(value, size, "%s", item->valuestring);
+    return true;
+}
+
+static bool get_optional_password(const cJSON *root, const char *key, const char **password)
+{
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(root, key);
+    if (!item || cJSON_IsNull(item)) {
+        *password = nullptr;
+        return true;
+    }
+    if (!cJSON_IsString(item) || !item->valuestring) {
+        return false;
+    }
+    *password = item->valuestring;
+    return true;
+}
+
+static esp_err_t settings_get_handler(httpd_req_t *request)
+{
+    wifi::Settings wifi_settings = {};
+    uint32_t idle_timeout_seconds = 0;
+    uint32_t idle_timeout_default_seconds = 0;
+    bool idle_timeout_saved = false;
+    esp_err_t err = wifi::get_settings(&wifi_settings);
+    if (err == ESP_OK) {
+        err = idle_manager::get_timeout(&idle_timeout_seconds, &idle_timeout_saved,
+                                        &idle_timeout_default_seconds);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Cannot read settings: %s", esp_err_to_name(err));
+        return send_api_error(request, "500 Internal Server Error", "Unable to read settings");
+    }
+
+    cJSON *root = cJSON_CreateObject();
+    if (!root) {
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddStringToObject(root, "wifi_mode", wifi_settings.mode);
+    cJSON_AddStringToObject(root, "sta_ssid", wifi_settings.sta_ssid);
+    cJSON_AddStringToObject(root, "ap_ssid", wifi_settings.ap_ssid);
+    cJSON_AddStringToObject(root, "ap_subnet", wifi_settings.ap_subnet);
+    cJSON_AddStringToObject(root, "mdns_hostname", wifi_settings.mdns_hostname);
+    cJSON_AddBoolToObject(root, "sta_password_configured", wifi_settings.sta_password_configured);
+    cJSON_AddBoolToObject(root, "ap_password_configured", wifi_settings.ap_password_configured);
+    cJSON_AddNumberToObject(root, "idle_timeout_seconds", idle_timeout_seconds);
+    cJSON_AddNumberToObject(root, "idle_timeout_default_seconds", idle_timeout_default_seconds);
+    cJSON_AddBoolToObject(root, "idle_timeout_saved", idle_timeout_saved);
+    return send_json_response(request, root);
+}
+
+static esp_err_t settings_network_handler(httpd_req_t *request)
+{
+    cJSON *root = nullptr;
+    esp_err_t err = read_json_body(request, &root);
+    if (err != ESP_OK) {
+        const bool too_large = err == ESP_ERR_INVALID_SIZE;
+        return send_api_error(request, too_large ? "413 Payload Too Large" : "400 Bad Request",
+                              too_large ? "Settings request is too large" : "Invalid settings request");
+    }
+
+    wifi::Settings settings = {};
+    const bool fields_valid = copy_json_string(root, "wifi_mode", settings.mode, sizeof(settings.mode)) &&
+        copy_json_string(root, "sta_ssid", settings.sta_ssid, sizeof(settings.sta_ssid)) &&
+        copy_json_string(root, "ap_ssid", settings.ap_ssid, sizeof(settings.ap_ssid)) &&
+        copy_json_string(root, "ap_subnet", settings.ap_subnet, sizeof(settings.ap_subnet)) &&
+        copy_json_string(root, "mdns_hostname", settings.mdns_hostname, sizeof(settings.mdns_hostname));
+    const char *sta_password = nullptr;
+    const char *ap_password = nullptr;
+    const bool passwords_valid = get_optional_password(root, "sta_password", &sta_password) &&
+                                 get_optional_password(root, "ap_password", &ap_password);
+    if (!fields_valid || !passwords_valid) {
+        cJSON_Delete(root);
+        return send_api_error(request, "400 Bad Request", "Invalid or oversized settings field");
+    }
+
+    err = wifi::save_settings(&settings, sta_password, ap_password);
+    cJSON_Delete(root);
+    if (err != ESP_OK) {
+        const bool invalid = err == ESP_ERR_INVALID_ARG || err == ESP_ERR_INVALID_SIZE;
+        ESP_LOGW(TAG, "Network settings save failed: %s", esp_err_to_name(err));
+        return send_api_error(request, invalid ? "400 Bad Request" : "500 Internal Server Error",
+                              invalid ? "Check the network settings and password requirements" :
+                                        "Unable to save network settings");
+    }
+
+    cJSON *response = cJSON_CreateObject();
+    if (!response) {
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddBoolToObject(response, "ok", true);
+    cJSON_AddBoolToObject(response, "restart_required", true);
+    return send_json_response(request, response);
+}
+
+static esp_err_t settings_display_handler(httpd_req_t *request)
+{
+    cJSON *root = nullptr;
+    esp_err_t err = read_json_body(request, &root);
+    if (err != ESP_OK) {
+        const bool too_large = err == ESP_ERR_INVALID_SIZE;
+        return send_api_error(request, too_large ? "413 Payload Too Large" : "400 Bad Request",
+                              too_large ? "Settings request is too large" : "Invalid settings request");
+    }
+
+    const cJSON *use_default = cJSON_GetObjectItemCaseSensitive(root, "use_default");
+    if (cJSON_IsTrue(use_default)) {
+        err = idle_manager::reset_timeout();
+    } else {
+        const cJSON *timeout = cJSON_GetObjectItemCaseSensitive(root, "idle_timeout_seconds");
+        if (!cJSON_IsNumber(timeout) || timeout->valuedouble < 0 || timeout->valuedouble > 86400 ||
+            timeout->valuedouble != static_cast<uint32_t>(timeout->valuedouble)) {
+            cJSON_Delete(root);
+            return send_api_error(request, "400 Bad Request", "Idle timeout must be a whole number from 0 to 86400");
+        }
+        err = idle_manager::set_timeout(static_cast<uint32_t>(timeout->valuedouble));
+    }
+    cJSON_Delete(root);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Display settings save failed: %s", esp_err_to_name(err));
+        return send_api_error(request, "500 Internal Server Error", "Unable to save display settings");
+    }
+
+    cJSON *response = cJSON_CreateObject();
+    if (!response) {
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddBoolToObject(response, "ok", true);
+    cJSON_AddBoolToObject(response, "restart_required", false);
+    return send_json_response(request, response);
+}
+
+static void restart_work(void *)
+{
+    vTaskDelay(pdMS_TO_TICKS(750));
+    ESP_LOGW(TAG, "Restarting device on request");
+    esp_restart();
+}
+
+static esp_err_t restart_handler(httpd_req_t *request)
+{
+    if (restart_scheduled) {
+        return send_api_error(request, "409 Conflict", "Device restart is already scheduled");
+    }
+
+    cJSON *response = cJSON_CreateObject();
+    if (!response) {
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddBoolToObject(response, "ok", true);
+    cJSON_AddBoolToObject(response, "restart_scheduled", true);
+
+    const esp_err_t err = httpd_queue_work(server, restart_work, nullptr);
+    if (err != ESP_OK) {
+        cJSON_Delete(response);
+        ESP_LOGE(TAG, "Cannot schedule device restart: %s", esp_err_to_name(err));
+        return send_api_error(request, "503 Service Unavailable", "Unable to schedule device restart");
+    }
+    restart_scheduled = true;
+    return send_json_response(request, response);
 }
 
 static esp_err_t websocket_handler(httpd_req_t *request)
@@ -96,7 +332,7 @@ static esp_err_t websocket_handler(httpd_req_t *request)
 esp_err_t start(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 3;
+    config.max_uri_handlers = 7;
     config.max_open_sockets = 4;
     config.lru_purge_enable = true;
 
@@ -138,6 +374,54 @@ esp_err_t start(void)
     err = httpd_register_uri_handler(server, &websocket_uri);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "WebSocket route registration failed: %s", esp_err_to_name(err));
+        httpd_stop(server);
+        server = nullptr;
+        return err;
+    }
+
+    httpd_uri_t settings_get_uri = {};
+    settings_get_uri.uri = "/api/settings";
+    settings_get_uri.method = HTTP_GET;
+    settings_get_uri.handler = settings_get_handler;
+    err = httpd_register_uri_handler(server, &settings_get_uri);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Settings GET route registration failed: %s", esp_err_to_name(err));
+        httpd_stop(server);
+        server = nullptr;
+        return err;
+    }
+
+    httpd_uri_t network_settings_uri = {};
+    network_settings_uri.uri = "/api/settings/network";
+    network_settings_uri.method = HTTP_POST;
+    network_settings_uri.handler = settings_network_handler;
+    err = httpd_register_uri_handler(server, &network_settings_uri);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Network settings route registration failed: %s", esp_err_to_name(err));
+        httpd_stop(server);
+        server = nullptr;
+        return err;
+    }
+
+    httpd_uri_t display_settings_uri = {};
+    display_settings_uri.uri = "/api/settings/display";
+    display_settings_uri.method = HTTP_POST;
+    display_settings_uri.handler = settings_display_handler;
+    err = httpd_register_uri_handler(server, &display_settings_uri);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Display settings route registration failed: %s", esp_err_to_name(err));
+        httpd_stop(server);
+        server = nullptr;
+        return err;
+    }
+
+    httpd_uri_t restart_uri = {};
+    restart_uri.uri = "/api/system/restart";
+    restart_uri.method = HTTP_POST;
+    restart_uri.handler = restart_handler;
+    err = httpd_register_uri_handler(server, &restart_uri);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Restart route registration failed: %s", esp_err_to_name(err));
         httpd_stop(server);
         server = nullptr;
         return err;

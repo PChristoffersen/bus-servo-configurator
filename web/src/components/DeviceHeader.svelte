@@ -1,0 +1,28 @@
+<script lang="ts">
+  import servoLogo from "../../sts3215-favicon.svg";
+  import type { ConnectionState, DeviceView } from "../lib/device-types";
+
+  export let activeView: DeviceView;
+  export let connection: ConnectionState;
+  export let onViewChange: (view: DeviceView) => void;
+</script>
+
+<header class="topbar">
+  <div class="brand">
+    <img class="brand-mark" src={servoLogo} alt="" aria-hidden="true" />
+    <div>
+      <p class="eyebrow">Bench instrument / 01</p>
+      <h1>Bus Servo <span>Configurator</span></h1>
+    </div>
+  </div>
+  <nav class="view-tabs" aria-label="Device views">
+    <button class:active={activeView === "status"} aria-pressed={activeView === "status"}
+      onclick={() => onViewChange("status")}>Status</button>
+    <button class:active={activeView === "settings"} aria-pressed={activeView === "settings"}
+      onclick={() => onViewChange("settings")}>Settings</button>
+  </nav>
+  <div class="connection" class:online={connection === "Online"} aria-live="polite">
+    <span class="connection-dot"></span>
+    {connection}
+  </div>
+</header>
