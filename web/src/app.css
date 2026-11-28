@@ -284,6 +284,11 @@ h2 {
 .servo-config-button:hover { border-color: var(--ink); color: var(--ink); }
 .servo-config-button .material-icon { font-size: 17px; }
 
+.servo-telemetry-row.with-graphic { display: flex; align-items: center; gap: 14px; }
+.servo-telemetry-row.with-graphic .servo-values { flex: 1; min-width: 0; }
+.servo-position-visual { flex: none; width: 138px; margin-top: 18px; }
+.servo-position-visual-large { width: 160px; }
+
 .servo-values {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

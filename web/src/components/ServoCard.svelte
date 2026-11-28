@@ -1,11 +1,13 @@
 <script lang="ts">
   import MaterialIcon from "./MaterialIcon.svelte";
+  import ServoPositionGraphic from "./ServoPositionGraphic.svelte";
   import type { ConnectionState, ServoTelemetry } from "../lib/device-types";
 
   export let servo: ServoTelemetry;
   export let connection: ConnectionState = "Offline";
   export let showControls = false;
   export let compactTelemetry = false;
+  export let showPositionGraphic = false;
   export let onOpenConfig: ((servoId: number) => void) | undefined = undefined;
 
   const MAX_POSITION = 4095;
@@ -379,18 +381,28 @@
       {/if}
     </div>
   </div>
-  <dl class="servo-values">
-    <div><dt>Position</dt><dd>{servo.telemetry_valid ? servo.position : "--"}</dd></div>
-    <div><dt>Speed</dt><dd>{servo.telemetry_valid ? servo.speed : "--"}</dd></div>
-    <div><dt>Load</dt><dd>{servo.telemetry_valid ? servo.load : "--"}</dd></div>
-    <div><dt>Current</dt><dd>{servo.telemetry_valid ? `${(servo.current * 6.5).toFixed(1)} mA` : "--"}</dd></div>
-    {#if !compactTelemetry}
-      <div><dt>Voltage</dt><dd>{servo.telemetry_valid ? `${(servo.voltage / 10).toFixed(1)} V` : "--"}</dd></div>
-      <div><dt>Temperature</dt><dd>{servo.telemetry_valid ? `${servo.temperature} °C` : "--"}</dd></div>
-      <div><dt>Torque</dt><dd>{servo.telemetry_valid ? (servo.torque_enabled ? "Enabled" : "Disabled") : "--"}</dd></div>
-      <div><dt>Moving</dt><dd>{servo.telemetry_valid ? (servo.moving ? "Yes" : "No") : "--"}</dd></div>
+  <div class="servo-telemetry-row" class:with-graphic={showPositionGraphic}>
+    <dl class="servo-values">
+      <div><dt>Position</dt><dd>{servo.telemetry_valid ? servo.position : "--"}</dd></div>
+      <div><dt>Speed</dt><dd>{servo.telemetry_valid ? servo.speed : "--"}</dd></div>
+      <div><dt>Load</dt><dd>{servo.telemetry_valid ? servo.load : "--"}</dd></div>
+      <div><dt>Current</dt><dd>{servo.telemetry_valid ? `${(servo.current * 6.5).toFixed(1)} mA` : "--"}</dd></div>
+      {#if !compactTelemetry}
+        <div><dt>Voltage</dt><dd>{servo.telemetry_valid ? `${(servo.voltage / 10).toFixed(1)} V` : "--"}</dd></div>
+        <div><dt>Temperature</dt><dd>{servo.telemetry_valid ? `${servo.temperature} °C` : "--"}</dd></div>
+        <div><dt>Torque</dt><dd>{servo.telemetry_valid ? (servo.torque_enabled ? "Enabled" : "Disabled") : "--"}</dd></div>
+        <div><dt>Moving</dt><dd>{servo.telemetry_valid ? (servo.moving ? "Yes" : "No") : "--"}</dd></div>
+      {/if}
+    </dl>
+    {#if showPositionGraphic}
+      <div class="servo-position-visual" class:servo-position-visual-large={!compactTelemetry}>
+        <ServoPositionGraphic
+          position={servo.telemetry_valid ? servo.position : null}
+          label={`Servo ${servo.id} position`}
+        />
+      </div>
     {/if}
-  </dl>
+  </div>
 
   {#if showControls}
     <section class="servo-controls" aria-label={`Controls for servo ${servo.id}`}>

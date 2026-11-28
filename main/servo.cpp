@@ -1145,46 +1145,18 @@ esp_err_t update_configuration(uint8_t servo_id,
 
     const auto write_byte = [&](uint8_t address, uint8_t value, bool changed) {
         if (operation_err != ESP_OK || !changed) return;
-        if (bus.writeByte(active_id, address, value) != 1) {
-            int readback = bus.readByte(active_id, address);
-            if (readback != value) {
-                bus.writeByte(active_id, address, value);
-                readback = bus.readByte(active_id, address);
-            }
-            if (readback != value) {
-                ESP_LOGE(TAG,
-                         "EEPROM byte write failed for servo %u at address %u (readback=%d)",
-                         static_cast<unsigned>(active_id), static_cast<unsigned>(address),
-                         readback);
-                operation_err = ESP_FAIL;
-                return;
-            }
-            ESP_LOGW(TAG,
-                     "EEPROM byte write ACK missing for servo %u at address %u; readback confirms value",
-                     static_cast<unsigned>(active_id), static_cast<unsigned>(address));
+        if (bus.writeByteVerified(active_id, address, value) != 1) {
+            operation_err = ESP_FAIL;
+            return;
         }
         set_eeprom_register_value(&result->registers, address, value);
         result->changed_field_count++;
     };
     const auto write_word = [&](uint8_t address, uint16_t value, bool changed) {
         if (operation_err != ESP_OK || !changed) return;
-        if (bus.writeWord(active_id, address, value) != 1) {
-            int readback = bus.readWord(active_id, address);
-            if (readback != value) {
-                bus.writeWord(active_id, address, value);
-                readback = bus.readWord(active_id, address);
-            }
-            if (readback != value) {
-                ESP_LOGE(TAG,
-                         "EEPROM word write failed for servo %u at address %u (readback=%d)",
-                         static_cast<unsigned>(active_id), static_cast<unsigned>(address),
-                         readback);
-                operation_err = ESP_FAIL;
-                return;
-            }
-            ESP_LOGW(TAG,
-                     "EEPROM word write ACK missing for servo %u at address %u; readback confirms value",
-                     static_cast<unsigned>(active_id), static_cast<unsigned>(address));
+        if (bus.writeWordVerified(active_id, address, value) != 1) {
+            operation_err = ESP_FAIL;
+            return;
         }
         set_eeprom_register_word(&result->registers, address, value);
         result->changed_field_count++;
@@ -1200,7 +1172,7 @@ esp_err_t update_configuration(uint8_t servo_id,
     write_byte(SMS_STS_MODE, next_mode, mode_changed);
 
     if (operation_err == ESP_OK && id_changed) {
-        if (bus.writeByte(active_id, SMS_STS_ID, next_id) == 1 || bus.Ping(next_id) == next_id) {
+        if (bus.writeByte(active_id, SMS_STS_ID, next_id) == 1 || bus.waitResponsive(next_id) == 1) {
             active_id = next_id;
             detected_servos[servo_index].id = active_id;
             set_eeprom_register_value(&result->registers, SMS_STS_ID, active_id);

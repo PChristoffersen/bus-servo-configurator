@@ -1,6 +1,8 @@
 #include "SMS_STS_Ex.h"
 
 #include <esp_log.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 static const char *TAG = "SMS_STS_Ex";
 
@@ -94,6 +96,7 @@ int SMS_STS_Ex::UnlockEpromVerified(u8 ID)
 		return 1;
 	}
 
+	waitResponsive(ID);
 	u8 lockValue = 1;
 	int lockRead = Read(ID, SMS_STS_LOCK, &lockValue, 1);
 	if (lockRead == 1 && lockValue == 0) {
@@ -106,6 +109,7 @@ int SMS_STS_Ex::UnlockEpromVerified(u8 ID)
 		return 1;
 	}
 
+	waitResponsive(ID);
 	lockValue = 1;
 	lockRead = Read(ID, SMS_STS_LOCK, &lockValue, 1);
 	if (lockRead == 1 && lockValue == 0) {
@@ -126,6 +130,7 @@ int SMS_STS_Ex::LockEpromVerified(u8 ID)
 
 	int lockRead = 0;
 	u8 lockValue = 0;
+	waitResponsive(ID);
 	if (lockConfirmed(ID, &lockRead, &lockValue)) {
 		ESP_LOGW(TAG, "EEPROM lock ACK missing for servo %u; readback confirms locked", ID);
 		return 1;
@@ -136,6 +141,7 @@ int SMS_STS_Ex::LockEpromVerified(u8 ID)
 		return 1;
 	}
 
+	waitResponsive(ID);
 	if (lockConfirmed(ID, &lockRead, &lockValue)) {
 		ESP_LOGW(TAG, "EEPROM lock ACK missing after retry for servo %u; readback confirms locked", ID);
 		return 1;
@@ -144,4 +150,60 @@ int SMS_STS_Ex::LockEpromVerified(u8 ID)
 	ESP_LOGE(TAG, "Failed to confirm EEPROM lock for servo %u (read=%d, value=%u)",
 		ID, lockRead, lockValue);
 	return 0;
+}
+
+int SMS_STS_Ex::waitResponsive(u8 ID, u32 TimeOutMs)
+{
+	const TickType_t start = xTaskGetTickCount();
+	const TickType_t timeout = pdMS_TO_TICKS(TimeOutMs);
+	const TickType_t pollDelay = pdMS_TO_TICKS(5) > 0 ? pdMS_TO_TICKS(5) : 1;
+	while (true) {
+		if (Ping(ID) == ID) {
+			return 1;
+		}
+		if (xTaskGetTickCount() - start >= timeout) {
+			return 0;
+		}
+		vTaskDelay(pollDelay);
+	}
+}
+
+int SMS_STS_Ex::writeVerified(u8 ID, u8 MemAddr, u8 *nDat, u8 nLen)
+{
+	constexpr int MAX_ATTEMPTS = 3;
+	u8 readback[2] = {};
+	int readResult = 0;
+	for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+		if (genWrite(ID, MemAddr, nDat, nLen) == 1) {
+			if (attempt > 0) {
+				ESP_LOGW(TAG, "EEPROM write retry acknowledged for servo %u at address %u",
+					ID, MemAddr);
+			}
+			return 1;
+		}
+		if (!waitResponsive(ID)) {
+			continue;
+		}
+		readResult = Read(ID, MemAddr, readback, nLen);
+		if (readResult == nLen && readback[0] == nDat[0] && (nLen < 2 || readback[1] == nDat[1])) {
+			ESP_LOGW(TAG, "EEPROM write ACK missing for servo %u at address %u; readback confirms value",
+				ID, MemAddr);
+			return 1;
+		}
+	}
+	ESP_LOGE(TAG, "EEPROM write failed for servo %u at address %u (read=%d, error=%u)",
+		ID, MemAddr, readResult, getLastError());
+	return 0;
+}
+
+int SMS_STS_Ex::writeByteVerified(u8 ID, u8 MemAddr, u8 bDat)
+{
+	return writeVerified(ID, MemAddr, &bDat, 1);
+}
+
+int SMS_STS_Ex::writeWordVerified(u8 ID, u8 MemAddr, u16 wDat)
+{
+	u8 bBuf[2];
+	Host2SCS(bBuf + 0, bBuf + 1, wDat);
+	return writeVerified(ID, MemAddr, bBuf, 2);
 }

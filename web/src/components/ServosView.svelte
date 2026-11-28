@@ -27,7 +27,7 @@
   {:else}
     <div class="servo-grid">
       {#each servos as servo (servo.id)}
-      <ServoCard {servo} {connection} showControls={true} compactTelemetry={true} onOpenConfig={onOpenServo} />
+      <ServoCard {servo} {connection} showControls={true} compactTelemetry={true} showPositionGraphic={true} onOpenConfig={onOpenServo} />
       {/each}
     </div>
   {/if}

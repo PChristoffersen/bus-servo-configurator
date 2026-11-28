@@ -88,6 +88,24 @@ public:
 	 */
 	int LockEpromVerified(u8 ID);
 
+	/*
+	 * Poll the servo with ping until it answers or TimeOutMs elapses. The servo
+	 * stops responding while it commits EEPROM writes to flash. Returns 1 when
+	 * the servo responded.
+	 */
+	int waitResponsive(u8 ID, u32 TimeOutMs = EPROM_BUSY_TIMEOUT_MS);
+
+	/*
+	 * Write an EEPROM byte / word. When the write is not acknowledged, wait for
+	 * the servo to finish its flash commit, verify by readback and retry the
+	 * write if needed. Returns 1 when acknowledged or confirmed by readback.
+	 */
+	int writeByteVerified(u8 ID, u8 MemAddr, u8 bDat);
+	int writeWordVerified(u8 ID, u8 MemAddr, u16 wDat);
+
+	static constexpr u32 EPROM_BUSY_TIMEOUT_MS = 500;
+
 private:
 	int lockConfirmed(u8 ID, int *ReadResult, u8 *LockValue);
+	int writeVerified(u8 ID, u8 MemAddr, u8 *nDat, u8 nLen);
 };

@@ -54,7 +54,7 @@
   {:else}
     <div class="servo-grid">
       {#each servos as servo (servo.id)}
-        <ServoCard {servo} />
+        <ServoCard {servo} showPositionGraphic={true} />
       {/each}
     </div>
   {/if}
