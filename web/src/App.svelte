@@ -2,12 +2,14 @@
   import { onMount } from "svelte";
   import DeviceHeader from "./components/DeviceHeader.svelte";
   import ModeView from "./components/ModeView.svelte";
+  import PacketLogView from "./components/PacketLogView.svelte";
   import ServoDetailView from "./components/ServoDetailView.svelte";
   import ServoSetupView from "./components/ServoSetupView.svelte";
   import ServosView from "./components/ServosView.svelte";
   import SettingsView from "./components/SettingsView.svelte";
   import StatusView from "./components/StatusView.svelte";
   import { appendLiveSamples, loadBoardHistory } from "./lib/telemetry-history";
+  import { applyLogFrame, clearPacketLog, currentLogSeq } from "./lib/packet-log";
   import type {
     BusMode,
     ConnectionState,
@@ -43,6 +45,9 @@
     }
     if (pathname === "/mode") {
       return { view: "mode", servoId: null, servoDetailView: "telemetry", path: "/mode" };
+    }
+    if (pathname === "/log") {
+      return { view: "log", servoId: null, servoDetailView: "telemetry", path: "/log" };
     }
     if (pathname === "/servos/setup" || pathname === "/servos/setup/") {
       return { view: "servos", servoId: null, servoDetailView: "telemetry", path: "/servos/setup", setup: true };
@@ -137,6 +142,7 @@
     if (view === "settings") return "/settings";
     if (view === "servos") return "/servos";
     if (view === "mode") return "/mode";
+    if (view === "log") return "/log";
     return "/";
   }
 
@@ -253,8 +259,15 @@
   }
 
   function setBusMode(mode: BusMode) {
+    // The board starts a fresh log for every mode session.
+    if (busModeKnown && mode !== busMode) clearPacketLog(true);
     busMode = mode;
     busModeKnown = true;
+    if (mode === "normal" && activeView === "log") {
+      // Packets are only logged in passthrough and snoop mode.
+      window.history.replaceState(null, "", "/");
+      setView("status");
+    }
     if (mode !== "normal") {
       eepromReadState = null;
       if (activeView === "servos") {
@@ -294,6 +307,9 @@
 
   onMount(() => {
     let pingTimer: number | undefined;
+    let logTimer: number | undefined;
+    let logRequestPending = false;
+    let logRequestedAt = 0;
     let reconnectTimer: number | undefined;
     let requestStartedAt = 0;
     let pingPending = false;
@@ -305,6 +321,16 @@
     function requestStatus() {
       if (socket?.readyState !== WebSocket.OPEN) return;
       socket.send("status");
+    }
+
+    /* The packet log is fetched only while its page is open in passthrough or snoop mode. */
+    function requestLog() {
+      if (socket?.readyState !== WebSocket.OPEN) return;
+      if (logRequestPending && performance.now() - logRequestedAt < 3000) return;
+      if (activeView !== "log" || busMode === "normal") return;
+      logRequestPending = true;
+      logRequestedAt = performance.now();
+      socket.send(`log:${currentLogSeq()}`);
     }
 
     function sendPing() {
@@ -320,6 +346,7 @@
       const address = new URL("/ws", window.location.href);
       address.protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
       const currentSocket = new WebSocket(address);
+      currentSocket.binaryType = "arraybuffer";
       socket = currentSocket;
 
       currentSocket.addEventListener("open", () => {
@@ -328,10 +355,17 @@
         loadBoardHistory().catch((error: unknown) => console.warn("Telemetry history unavailable", error));
         sendPing();
         pingTimer = window.setInterval(sendPing, 2000);
+        logRequestPending = false;
+        logTimer = window.setInterval(requestLog, 300);
       });
 
       currentSocket.addEventListener("message", (event: MessageEvent) => {
         try {
+          if (event.data instanceof ArrayBuffer) {
+            logRequestPending = false;
+            if (applyLogFrame(event.data)) requestLog();
+            return;
+          }
           if (typeof event.data !== "string") {
             connection = "Invalid response";
             return;
@@ -378,6 +412,8 @@
 
       currentSocket.addEventListener("close", () => {
         window.clearInterval(pingTimer);
+        window.clearInterval(logTimer);
+        logRequestPending = false;
         pingPending = false;
         if (eepromReadState?.loading) {
           eepromReadState = {
@@ -398,6 +434,7 @@
       active = false;
       window.removeEventListener("popstate", syncViewFromPath);
       window.clearInterval(pingTimer);
+      window.clearInterval(logTimer);
       window.clearTimeout(reconnectTimer);
       socket?.close();
       socket = undefined;
@@ -418,6 +455,10 @@
 
   {#if activeView === "mode"}
     <ModeView {connection} {busMode} {busRxBytesPerSecond} {busTxBytesPerSecond} {busUtilizationPercent} onChanged={setBusMode} />
+  {/if}
+
+  {#if activeView === "log"}
+    <PacketLogView {connection} />
   {/if}
 
   {#if activeView === "servos" && busMode === "normal"}

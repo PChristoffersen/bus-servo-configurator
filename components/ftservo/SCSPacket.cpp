@@ -6,12 +6,33 @@ static constexpr u8 BROADCAST_ID = 0xFE;
 
 bool SCSPacketDecoder::feed(u8 Byte, SCSPacket *Packet)
 {
+	return decode(Byte, Packet) == SCSDecodeResult::Packet;
+}
+
+u32 SCSPacketDecoder::takeSkippedBytes()
+{
+	const u32 count = skipped;
+	skipped = 0;
+	return count;
+}
+
+SCSDecodeResult SCSPacketDecoder::decode(u8 Byte, SCSPacket *Packet)
+{
 	switch (state) {
 	case State::Header1:
-		if (Byte == 0xFF) state = State::Header2;
+		if (Byte == 0xFF) {
+			state = State::Header2;
+		} else {
+			skipped++;
+		}
 		break;
 	case State::Header2:
-		state = Byte == 0xFF ? State::Id : State::Header1;
+		if (Byte == 0xFF) {
+			state = State::Id;
+		} else {
+			skipped += 2;
+			state = State::Header1;
+		}
 		break;
 	case State::Id:
 		// Extra 0xFF bytes before the ID are tolerated as header padding
@@ -23,7 +44,12 @@ bool SCSPacketDecoder::feed(u8 Byte, SCSPacket *Packet)
 	case State::Length:
 		length = Byte;
 		index = 0;
-		state = Byte >= 2 ? State::Data : State::Header1;
+		if (Byte >= 2) {
+			state = State::Data;
+		} else {
+			skipped += 4;
+			state = State::Header1;
+		}
 		break;
 	case State::Data:
 		data[index++] = Byte;
@@ -36,26 +62,24 @@ bool SCSPacketDecoder::feed(u8 Byte, SCSPacket *Packet)
 			for (size_t i = 0; i + 1 < length; i++) {
 				sum += data[i];
 			}
-			if (static_cast<u8>(~sum) != data[length - 1]) {
-				return false;
-			}
-		}
-		{
 			const size_t paramCount = length - 2U;
 			Packet->ID = id;
 			Packet->Code = data[0];
 			Packet->Truncated = paramCount > SCSPacket::MAX_PARAMS;
 			Packet->ParamCount = static_cast<u8>(Packet->Truncated ? SCSPacket::MAX_PARAMS : paramCount);
 			memcpy(Packet->Params, &data[1], Packet->ParamCount);
+			Packet->Checksum = data[length - 1];
+			return static_cast<u8>(~sum) == Packet->Checksum ? SCSDecodeResult::Packet
+															  : SCSDecodeResult::BadChecksum;
 		}
-		return true;
 	}
-	return false;
+	return SCSDecodeResult::None;
 }
 
 void SCSPacketDecoder::reset()
 {
 	state = State::Header1;
+	skipped = 0;
 }
 
 void SCSReplyMatcher::onRequest(const SCSPacket &Request, uint32_t TimeMs)

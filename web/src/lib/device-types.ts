@@ -1,5 +1,5 @@
 export type ConnectionState = "Connecting" | "Online" | "Offline" | "Invalid response";
-export type DeviceView = "status" | "servos" | "mode" | "settings";
+export type DeviceView = "status" | "servos" | "mode" | "log" | "settings";
 export type BusMode = "normal" | "passthrough" | "snoop";
 
 export type SniffedField =

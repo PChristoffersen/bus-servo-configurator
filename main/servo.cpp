@@ -21,6 +21,7 @@
 
 #include "board.h"
 #include "telemetry_history.h"
+#include "packet_log.h"
 
 namespace servo {
 
@@ -94,7 +95,7 @@ static portMUX_TYPE passthrough_counter_mux = portMUX_INITIALIZER_UNLOCKED;
 static uint64_t passthrough_rx_byte_count = 0;
 static uint64_t passthrough_tx_byte_count = 0;
 
-static constexpr UBaseType_t SNIFF_QUEUE_LENGTH = 32;
+static constexpr UBaseType_t SNIFF_QUEUE_LENGTH = 64;
 static constexpr uint8_t SERVO_BROADCAST_ID = 0xFE;
 static QueueHandle_t sniff_queue = nullptr;
 
@@ -531,11 +532,23 @@ enum class SniffSource : uint8_t {
     Bus,    // Snoop: requests and replies share the bus line
 };
 
+enum class SniffKind : uint8_t {
+    Packet,
+    BadChecksum,
+    Noise,  // skipped holds the number of bytes outside packet frames
+};
+
 struct SniffPacket {
     SniffSource source;
+    SniffKind kind;
+    uint16_t skipped;
     uint32_t at_ms;
+    uint64_t at_us;  // Estimated time the last byte arrived
     SCSPacket packet;
 };
+
+// Packets that did not fit in the sniff queue, reported in the packet log.
+static std::atomic<uint32_t> sniff_dropped_count{0};
 
 struct SniffFieldRange {
     uint8_t address;
@@ -562,17 +575,40 @@ static uint32_t sniff_now_ms(void)
     return static_cast<uint32_t>(esp_timer_get_time() / 1000);
 }
 
+static void queue_sniff_item(const SniffPacket &item)
+{
+    // Never block forwarding; a dropped packet only costs a telemetry sample and a log entry.
+    if (xQueueSend(sniff_queue, &item, 0) != pdTRUE) {
+        sniff_dropped_count.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
 static void feed_sniff_decoder(SCSPacketDecoder *decoder, const uint8_t *bytes, int count,
                                SniffSource source)
 {
+    /* The chunk was read just now; earlier bytes arrived one character time
+     * (10 bits) apart before that. Gaps inside the chunk are not visible. */
+    const uint64_t read_at_us = static_cast<uint64_t>(esp_timer_get_time());
+    const uint64_t byte_ns = 10'000'000'000ULL / configured_baud_rate;
     SniffPacket item;
     item.source = source;
     for (int i = 0; i < count; i++) {
-        if (decoder->feed(bytes[i], &item.packet)) {
-            item.at_ms = sniff_now_ms();
-            // Never block forwarding; a dropped packet only costs a telemetry sample.
-            xQueueSend(sniff_queue, &item, 0);
+        const SCSDecodeResult result = decoder->decode(bytes[i], &item.packet);
+        if (result == SCSDecodeResult::None) {
+            continue;
         }
+        item.at_us = read_at_us - (static_cast<uint64_t>(count - 1 - i) * byte_ns) / 1000;
+        item.at_ms = static_cast<uint32_t>(item.at_us / 1000);
+        const uint32_t skipped = decoder->takeSkippedBytes();
+        if (skipped > 0) {
+            SniffPacket noise = item;
+            noise.kind = SniffKind::Noise;
+            noise.skipped = static_cast<uint16_t>(std::min<uint32_t>(skipped, UINT16_MAX));
+            queue_sniff_item(noise);
+        }
+        item.kind = result == SCSDecodeResult::Packet ? SniffKind::Packet : SniffKind::BadChecksum;
+        item.skipped = 0;
+        queue_sniff_item(item);
     }
 }
 
@@ -655,6 +691,136 @@ static void handle_sniffed_reply(const SniffPacket &item)
     xSemaphoreGive(bus_mutex);
 }
 
+static packet_log::Source log_source(SniffSource source)
+{
+    switch (source) {
+    case SniffSource::Host: return packet_log::Source::Host;
+    case SniffSource::Servo: return packet_log::Source::Servo;
+    default: return packet_log::Source::Bus;
+    }
+}
+
+/* Requests that always get a reply (PING, READ, SYNC_READ), used to log missing replies. */
+static struct {
+    bool active;
+    uint8_t instruction;
+    packet_log::Source source;
+    uint64_t at_us;
+    uint8_t count;
+    uint8_t ids[SCSPacket::MAX_PARAMS];
+} awaited_replies = {};
+
+/* Last request on a shared line, to recognise the status reply to WRITE-type
+ * instructions, which the reply matcher does not track. */
+static struct {
+    bool valid;
+    bool answered;
+    uint8_t id;
+    uint8_t instruction;
+    uint64_t at_us;
+} last_bus_request = {};
+
+static bool is_instruction(uint8_t code)
+{
+    switch (code) {
+    case INST_PING: case INST_READ: case INST_WRITE: case INST_REG_WRITE: case INST_REG_ACTION:
+    case INST_RECOVERY: case INST_RESET: case INST_CAL: case INST_SYNC_READ: case INST_SYNC_WRITE:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool is_status_reply(const SniffPacket &item)
+{
+    const SCSPacket &packet = item.packet;
+    if (item.source != SniffSource::Bus || !last_bus_request.valid || last_bus_request.answered ||
+        last_bus_request.id == SERVO_BROADCAST_ID || packet.ID != last_bus_request.id ||
+        packet.ParamCount != 0 || item.at_us - last_bus_request.at_us > SNOOP_REPLY_WINDOW_MS * 1000ULL) {
+        return false;
+    }
+    switch (last_bus_request.instruction) {
+    case INST_WRITE: case INST_REG_WRITE: case INST_REG_ACTION: case INST_RECOVERY: case INST_RESET:
+    case INST_CAL:
+        break;
+    default:
+        return false;
+    }
+    // A status byte can equal an instruction code; a resend comes later than a reply would.
+    return !(is_instruction(packet.Code) &&
+             item.at_us - last_bus_request.at_us >= SCSReplyMatcher::RETRY_MIN_GAP_MS * 1000ULL);
+}
+
+static void log_missing_replies(uint64_t now_us, bool force)
+{
+    if (!awaited_replies.active ||
+        (!force && now_us - awaited_replies.at_us < SNOOP_REPLY_WINDOW_MS * 1000ULL)) {
+        return;
+    }
+    for (uint8_t i = 0; i < awaited_replies.count; i++) {
+        packet_log::add(packet_log::Kind::MissingReply, awaited_replies.source,
+                        awaited_replies.at_us + SNOOP_REPLY_WINDOW_MS * 1000ULL,
+                        awaited_replies.ids[i], awaited_replies.instruction,
+                        SNOOP_REPLY_WINDOW_MS, nullptr);
+    }
+    awaited_replies.active = false;
+}
+
+static void log_sniffed_request(const SniffPacket &item)
+{
+    log_missing_replies(item.at_us, true);
+    const SCSPacket &packet = item.packet;
+    last_bus_request = {true, false, packet.ID, packet.Code, item.at_us};
+    packet_log::add(packet_log::Kind::Request, log_source(item.source), item.at_us, packet.ID,
+                    packet.Code, 0, &packet);
+
+    awaited_replies.count = 0;
+    if ((packet.Code == INST_PING || packet.Code == INST_READ) && packet.ID != SERVO_BROADCAST_ID) {
+        awaited_replies.ids[awaited_replies.count++] = packet.ID;
+    } else if (packet.Code == INST_SYNC_READ && packet.ParamCount > 2 && !packet.Truncated) {
+        awaited_replies.count = packet.ParamCount - 2;
+        memcpy(awaited_replies.ids, packet.Params + 2, awaited_replies.count);
+    }
+    awaited_replies.active = awaited_replies.count > 0;
+    awaited_replies.instruction = packet.Code;
+    awaited_replies.source = log_source(item.source);
+    awaited_replies.at_us = item.at_us;
+}
+
+static void log_sniffed_reply(const SniffPacket &item)
+{
+    const SCSPacket &packet = item.packet;
+    last_bus_request.answered = true;
+    packet_log::add(packet_log::Kind::Reply, log_source(item.source), item.at_us, packet.ID,
+                    packet.Code, 0, &packet);
+    if (!awaited_replies.active) {
+        return;
+    }
+    for (uint8_t i = 0; i < awaited_replies.count; i++) {
+        if (awaited_replies.ids[i] == packet.ID) {
+            awaited_replies.ids[i] = awaited_replies.ids[--awaited_replies.count];
+            break;
+        }
+    }
+    awaited_replies.active = awaited_replies.count > 0;
+}
+
+static void log_sniff_item(const SniffPacket &item)
+{
+    const uint32_t dropped = sniff_dropped_count.exchange(0, std::memory_order_relaxed);
+    if (dropped > 0) {
+        packet_log::add(packet_log::Kind::Dropped, log_source(item.source), item.at_us, 0, 0,
+                        static_cast<uint16_t>(std::min<uint32_t>(dropped, UINT16_MAX)), nullptr);
+    }
+    if (item.kind == SniffKind::Noise) {
+        packet_log::add(packet_log::Kind::Noise, log_source(item.source), item.at_us, 0, 0,
+                        item.skipped, nullptr);
+    } else if (item.kind == SniffKind::BadChecksum) {
+        packet_log::add(packet_log::Kind::BadChecksum, log_source(item.source), item.at_us,
+                        item.packet.ID, item.packet.Code, item.packet.Checksum, &item.packet);
+    }
+}
+
 static void process_sniffed_packets(uint32_t duration_ms)
 {
     const TickType_t started_at = xTaskGetTickCount();
@@ -666,15 +832,24 @@ static void process_sniffed_packets(uint32_t duration_ms)
             xQueueReceive(sniff_queue, &item, duration - elapsed) != pdTRUE) {
             break;
         }
+        log_missing_replies(item.at_us, false);
+        log_sniff_item(item);
+        if (item.kind != SniffKind::Packet) {
+            continue;
+        }
         const bool is_reply = item.source == SniffSource::Servo ||
             (item.source == SniffSource::Bus &&
-             sniff_matcher.isExpectedReply(item.packet, item.at_ms, SNOOP_REPLY_WINDOW_MS));
+             (sniff_matcher.isExpectedReply(item.packet, item.at_ms, SNOOP_REPLY_WINDOW_MS) ||
+              is_status_reply(item)));
         if (is_reply) {
+            log_sniffed_reply(item);
             handle_sniffed_reply(item);
         } else {
+            log_sniffed_request(item);
             sniff_matcher.onRequest(item.packet, item.at_ms);
         }
     }
+    log_missing_replies(static_cast<uint64_t>(esp_timer_get_time()), false);
 }
 
 struct PassthroughRoute {
@@ -895,6 +1070,7 @@ esp_err_t init(bool start_claimed)
     bus_mutex = xSemaphoreCreateMutex();
     ESP_RETURN_ON_FALSE(bus_mutex, ESP_ERR_NO_MEM, TAG, "Failed to create bus mutex");
     ESP_RETURN_ON_ERROR(telemetry_history::init(), TAG, "Telemetry history init failed");
+    ESP_RETURN_ON_ERROR(packet_log::init(), TAG, "Packet log init failed");
     passthrough_events = xEventGroupCreate();
     ESP_RETURN_ON_FALSE(passthrough_events, ESP_ERR_NO_MEM, TAG,
                         "Failed to create passthrough event group");
@@ -1919,6 +2095,9 @@ esp_err_t claim_bus(uint32_t *baud_rate)
     }
     xQueueReset(sniff_queue);
     sniff_matcher.reset();
+    awaited_replies.active = false;
+    last_bus_request = {};
+    sniff_dropped_count.store(0, std::memory_order_relaxed);
     *baud_rate = configured_baud_rate;
     uart_wait_tx_done(board::SERVO_UART_PORT, pdMS_TO_TICKS(PASSTHROUGH_STOP_TIMEOUT_MS));
     uart_flush_input(board::SERVO_UART_PORT);
@@ -1944,6 +2123,8 @@ esp_err_t start_passthrough_forwarding(uart_port_t host_port)
     }
     passthrough_host_port = host_port;
     passthrough_stop_requested = false;
+    // Each passthrough or snoop session starts with an empty packet log.
+    packet_log::clear();
     xEventGroupClearBits(passthrough_events, PASSTHROUGH_TO_SERVO_DONE | PASSTHROUGH_TO_HOST_DONE);
 
     esp_err_t err = ESP_OK;
@@ -1978,6 +2159,7 @@ esp_err_t start_snooping(void)
         return ESP_ERR_INVALID_STATE;
     }
     passthrough_stop_requested = false;
+    packet_log::clear();
     xEventGroupClearBits(passthrough_events, SNOOP_DONE);
     uart_flush_input(board::SERVO_UART_PORT);
     esp_err_t err = ESP_OK;

@@ -21,6 +21,14 @@ struct SCSPacket
 	u8 ParamCount;	 // Number of bytes stored in Params
 	bool Truncated;	 // More than MAX_PARAMS parameters; Params holds the first ones
 	u8 Params[MAX_PARAMS];
+	u8 Checksum;	 // As received; wrong when decode() reports BadChecksum
+};
+
+enum class SCSDecodeResult : u8
+{
+	None,		  // Byte consumed, no packet completed
+	Packet,		  // Valid packet
+	BadChecksum,  // Complete frame whose checksum did not match
 };
 
 class SCSPacketDecoder
@@ -32,6 +40,13 @@ public:
 	 * and the decoder resynchronises on the next header.
 	 */
 	bool feed(u8 Byte, SCSPacket *Packet);
+	/*
+	 * Like feed(), but also reports frames with a wrong checksum (Packet is
+	 * filled with what was received).
+	 */
+	SCSDecodeResult decode(u8 Byte, SCSPacket *Packet);
+	/* Bytes discarded outside packet frames since the last call. */
+	u32 takeSkippedBytes();
 	void reset();
 
 private:
@@ -41,6 +56,7 @@ private:
 	u8 id = 0;
 	u8 length = 0;
 	u8 index = 0;
+	u32 skipped = 0;
 	u8 data[UINT8_MAX];
 };
 

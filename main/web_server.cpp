@@ -21,6 +21,7 @@
 #include "bus_mode.h"
 #include "servo.h"
 #include "telemetry_history.h"
+#include "packet_log.h"
 #include "wifi.h"
 
 namespace web_server {
@@ -1426,6 +1427,28 @@ static esp_err_t ota_handler(httpd_req_t *request)
     return send_json_response(request, response);
 }
 
+/* Replies to "log:<seq>" with a binary frame of packet log entries after seq. */
+static esp_err_t send_packet_log_frame(httpd_req_t *request, const char *seq_text)
+{
+    constexpr size_t MAX_FRAME_SIZE = 4096;
+    char *end = nullptr;
+    const unsigned long since = strtoul(seq_text, &end, 10);
+    if (*seq_text == '\0' || *end != '\0') {
+        return send_text_frame(request, "{\"type\":\"error\",\"message\":\"invalid log request\"}");
+    }
+    auto *buffer = static_cast<uint8_t *>(malloc(MAX_FRAME_SIZE));
+    if (!buffer) {
+        return ESP_ERR_NO_MEM;
+    }
+    httpd_ws_frame_t frame = {};
+    frame.type = HTTPD_WS_TYPE_BINARY;
+    frame.payload = buffer;
+    frame.len = packet_log::read(static_cast<uint32_t>(since), buffer, MAX_FRAME_SIZE);
+    const esp_err_t err = httpd_ws_send_frame(request, &frame);
+    free(buffer);
+    return err;
+}
+
 static esp_err_t websocket_handler(httpd_req_t *request)
 {
     if (request->method == HTTP_GET) {
@@ -1485,6 +1508,9 @@ static esp_err_t websocket_handler(httpd_req_t *request)
             }
         }
         return send_eeprom_registers_frame(request, static_cast<uint8_t>(servo_id));
+    }
+    if (strncmp(message, "log:", 4) == 0) {
+        return send_packet_log_frame(request, message + 4);
     }
     if (strcmp(message, "status") != 0) {
         return send_text_frame(request, "{\"type\":\"error\",\"message\":\"unsupported message\"}");

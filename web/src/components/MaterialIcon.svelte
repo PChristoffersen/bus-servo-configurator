@@ -1,6 +1,10 @@
 <script lang="ts" context="module">
   import arrowBackIcon from "../assets/icons/material/arrow_back.svg?raw";
   import buildIcon from "../assets/icons/material/build.svg?raw";
+  import deleteIcon from "../assets/icons/material/delete.svg?raw";
+  import downloadIcon from "../assets/icons/material/download.svg?raw";
+  import pauseIcon from "../assets/icons/material/pause.svg?raw";
+  import playArrowIcon from "../assets/icons/material/play_arrow.svg?raw";
   import batteryAlertIcon from "../assets/icons/material/battery_alert.svg?raw";
   import deviceThermostatIcon from "../assets/icons/material/device_thermostat.svg?raw";
   import electricBoltIcon from "../assets/icons/material/electric_bolt.svg?raw";
@@ -16,9 +20,13 @@
     arrow_back: arrowBackIcon,
     battery_alert: batteryAlertIcon,
     build: buildIcon,
+    delete: deleteIcon,
     device_thermostat: deviceThermostatIcon,
+    download: downloadIcon,
     electric_bolt: electricBoltIcon,
     front_hand: frontHandIcon,
+    pause: pauseIcon,
+    play_arrow: playArrowIcon,
     refresh: refreshIcon,
     rotate_right: rotateRightIcon,
     sensors_off: sensorsOffIcon,

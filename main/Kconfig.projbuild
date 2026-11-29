@@ -53,6 +53,15 @@ menu "Servo bus"
             detected servos: 16 KB holds about 17 minutes for 2 servos or
             about 2 minutes for 24.
 
+    config PACKET_LOG_BUFFER_KB
+        int "Packet log buffer (KB)"
+        range 2 64
+        default 8
+        help
+            Statically allocated RAM for the bus packet log kept in passthrough
+            and snoop mode. A typical read request and its reply take about
+            50 bytes, so 8 KB holds roughly 150 request/reply pairs.
+
     config SERVO_TELEMETRY_IDLE_INTERVAL_MS
         int "Idle servo telemetry interval (ms)"
         range 20 60000

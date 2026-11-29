@@ -37,6 +37,10 @@
     <button class:active={activeView === "servos"} aria-pressed={activeView === "servos"}
       disabled={busMode !== "normal"} title={busMode !== "normal" ? "Unavailable outside normal mode" : undefined}
       onclick={() => onViewChange("servos")}>Servos</button>
+    <button class:active={activeView === "log"} aria-pressed={activeView === "log"}
+      disabled={busMode === "normal"}
+      title={busMode === "normal" ? "Packets are logged in passthrough and snoop mode" : undefined}
+      onclick={() => onViewChange("log")}>Log</button>
     <button class:active={activeView === "mode"} class:mode-passthrough={busMode === "passthrough"}
       class:mode-snoop={busMode === "snoop"} aria-pressed={activeView === "mode"}
       onclick={() => onViewChange("mode")}>Mode</button>

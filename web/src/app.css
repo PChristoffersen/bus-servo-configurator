@@ -912,3 +912,19 @@ h2 {
 .history-hover-label { position: absolute; bottom: calc(100% + 4px); z-index: 2; margin-left: 6px; padding: 3px 6px; background: var(--ink); color: #f4f6ef; font-size: 10px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .history-hover-label.flip { transform: translateX(calc(-100% - 12px)); }
 .history-hover-label strong { color: var(--acid); font-weight: 600; }
+
+.packet-log { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.packet-log .servo-list-actions .text-button { display: inline-flex; align-items: center; gap: 6px; }
+.packet-log-note { margin: 0; }
+.packet-log-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 18px; }
+.packet-log-filters .field { width: 170px; }
+.packet-log-check { display: inline-flex; align-items: center; gap: 8px; min-height: 42px; color: var(--ink); font-size: 12px; cursor: pointer; }
+.packet-log-check input { accent-color: var(--ink); }
+.packet-log-table-wrap { max-height: 62vh; overflow: auto; border: 1px solid var(--rule); background: rgba(255, 255, 255, 0.28); }
+.packet-log-table { width: 100%; border-collapse: collapse; font: 11px/1.4 ui-monospace, "SFMono-Regular", Consolas, monospace; font-variant-numeric: tabular-nums; }
+.packet-log-table th { position: sticky; top: 0; z-index: 1; padding: 8px 10px; border-bottom: 1px solid var(--rule); background: #eef1e8; color: var(--muted); font-weight: 500; text-align: left; white-space: nowrap; }
+.packet-log-table td { padding: 5px 10px; border-bottom: 1px solid rgba(205, 211, 199, 0.55); color: #263228; white-space: nowrap; vertical-align: top; }
+.packet-log-table td.packet-log-detail { width: 100%; white-space: normal; word-break: break-word; }
+.packet-log-table tr.log-reply td { color: var(--muted); }
+.packet-log-table tr.log-reply td.packet-log-detail { color: #263228; }
+.packet-log-table tr.log-problem td { background: rgba(214, 108, 78, 0.1); color: #8f3a22; }
