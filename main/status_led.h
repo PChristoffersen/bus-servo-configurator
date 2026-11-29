@@ -14,7 +14,13 @@ enum class WifiStatus {
 esp_err_t init(void);
 esp_err_t set_wifi_status(WifiStatus status);
 esp_err_t set_idle(bool idle);
-/* Second LED: off in normal mode, blue while servo passthrough is active. */
-esp_err_t set_passthrough(bool enabled);
+enum class ModeLed {
+    Off,
+    Passthrough,  // Blue
+    Snoop,        // Magenta
+};
+
+/* Second LED shows the servo bus mode. */
+esp_err_t set_mode_led(ModeLed mode);
 
 }

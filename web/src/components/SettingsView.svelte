@@ -3,7 +3,7 @@
   import type { ConnectionState, DeviceSettings, NetworkDraft } from "../lib/device-types";
 
   export let connection: ConnectionState;
-  export let passthroughActive = false;
+  export let busAvailable = true;
 
   let settings: DeviceSettings | null = null;
   let networkDraft: NetworkDraft = {
@@ -404,25 +404,25 @@
         <form class="settings-form" onsubmit={saveServo}>
           <label class="field servo-baud-field">
             <span>Bus baud rate</span>
-            <select bind:value={servoBaudRateInput} required disabled={passthroughActive}>
+            <select bind:value={servoBaudRateInput} required disabled={!busAvailable}>
               {#each settings.servo_baud_rates as baudRate}
                 <option value={String(baudRate)}>{baudRate.toLocaleString()} baud</option>
               {/each}
             </select>
           </label>
           <p class="field-caption">
-            {#if passthroughActive}
-              The baud rate cannot be changed while servo passthrough is active.
+            {#if !busAvailable}
+              The baud rate can only be changed in normal mode.
             {:else}
               Must match the servos' configured rate. Default: {settings.servo_baud_rate_default.toLocaleString()} baud.
             {/if}
           </p>
           <div class="form-actions">
-            <button class="primary-button" type="submit" disabled={servoSaving || settingsLoading || passthroughActive}>
+            <button class="primary-button" type="submit" disabled={servoSaving || settingsLoading || !busAvailable}>
               Save
             </button>
             <button class="text-button" type="button" onclick={() => void resetServo()}
-              disabled={servoSaving || !settings.servo_baud_rate_saved || passthroughActive}>
+              disabled={servoSaving || !settings.servo_baud_rate_saved || !busAvailable}>
               Restore default
             </button>
             {#if servoMessage}<p class="form-message" role="status">{servoMessage}</p>{/if}

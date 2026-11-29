@@ -36,7 +36,7 @@
   }
 
   function sniffedIndicator(state: ServoTelemetry): { label: string; live: boolean } {
-    if (state.last_seen_age_ms === undefined) return { label: "Waiting for PC", live: false };
+    if (state.last_seen_age_ms === undefined) return { label: "Waiting for traffic", live: false };
     return state.last_seen_age_ms > SNIFF_STALE_MS
       ? { label: "Stale", live: false }
       : { label: "Sniffed", live: true };
@@ -394,7 +394,7 @@
     <div class="servo-card-actions">
       {#if !compactTelemetry}
         <span class:telemetry-online={indicator.live} class="telemetry-indicator"
-          title={servo.sniffed ? "Values are taken from replies to the PC's queries" : undefined}>
+          title={servo.sniffed ? "Values are taken from replies to another controller's queries" : undefined}>
           {indicator.label}
         </span>
       {/if}

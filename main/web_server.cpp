@@ -14,14 +14,13 @@
 #include <freertos/task.h>
 
 #include "idle_manager.h"
-#include "passthrough.h"
+#include "bus_mode.h"
 #include "servo.h"
 #include "wifi.h"
 
 namespace web_server {
 
 static constexpr char TAG[] = "web_server";
-static constexpr char PASSTHROUGH_ACTIVE_MESSAGE[] = "Servo passthrough is active";
 static constexpr size_t MAX_WS_MESSAGE_SIZE = 16;
 static constexpr size_t MAX_SETTINGS_BODY_SIZE = 1024;
 static constexpr size_t MAX_OPEN_SOCKETS = 4;
@@ -38,6 +37,13 @@ extern const uint8_t favicon_ico_end[] asm("_binary_favicon_ico_end");
  /* --------------------------------------------------------------------------------
  * Private
  * -------------------------------------------------------------------------------- */
+
+static const char *bus_unavailable_message(void)
+{
+    return bus_mode::get_mode() == bus_mode::Mode::Snoop
+        ? "The servo bus is in snoop mode"
+        : "Servo passthrough is active";
+}
 
 static esp_err_t index_handler(httpd_req_t *request)
 {
@@ -166,7 +172,7 @@ static esp_err_t build_status_payload(char **payload_out, size_t *payload_len_ou
     !cJSON_AddNumberToObject(root, "bus_utilization_percent", bus_metrics.utilization_percent) ||
     !cJSON_AddNumberToObject(root, "bus_rx_bytes_per_second", bus_metrics.rx_bytes_per_second) ||
     !cJSON_AddNumberToObject(root, "bus_tx_bytes_per_second", bus_metrics.tx_bytes_per_second) ||
-    !cJSON_AddBoolToObject(root, "passthrough_active", passthrough::is_active())) {
+    !cJSON_AddStringToObject(root, "bus_mode", bus_mode::mode_name(bus_mode::get_mode()))) {
         cJSON_Delete(root);
         return ESP_ERR_NO_MEM;
     }
@@ -261,7 +267,7 @@ static esp_err_t send_eeprom_registers_frame(httpd_req_t *request, uint8_t servo
     } else {
         const char *message = read_err == ESP_ERR_NOT_FOUND
             ? "Servo is no longer detected"
-            : read_err == ESP_ERR_NOT_ALLOWED ? PASSTHROUGH_ACTIVE_MESSAGE
+            : read_err == ESP_ERR_NOT_ALLOWED ? bus_unavailable_message()
             : "Unable to read EEPROM registers";
         if (!cJSON_AddStringToObject(root, "message", message)) {
             cJSON_Delete(root);
@@ -529,7 +535,7 @@ static esp_err_t settings_get_handler(httpd_req_t *request)
     cJSON_AddNumberToObject(root, "servo_baud_rate", servo_baud_rate);
     cJSON_AddNumberToObject(root, "servo_baud_rate_default", servo_baud_rate_default);
     cJSON_AddNumberToObject(root, "passthrough_console_baud_rate",
-                            passthrough::console_baud_rate(servo_baud_rate));
+                            bus_mode::console_baud_rate(servo_baud_rate));
     cJSON_AddBoolToObject(root, "servo_baud_rate_saved", servo_baud_rate_saved);
     cJSON_AddNumberToObject(root, "servo_telemetry_idle_interval_ms",
                              telemetry_intervals.idle_ms);
@@ -695,7 +701,7 @@ static esp_err_t settings_servo_handler(httpd_req_t *request)
     }
     cJSON_Delete(root);
     if (err == ESP_ERR_NOT_ALLOWED) {
-        return send_api_error(request, "409 Conflict", PASSTHROUGH_ACTIVE_MESSAGE);
+        return send_api_error(request, "409 Conflict", bus_unavailable_message());
     }
     if (err != ESP_OK) {
         const bool invalid = err == ESP_ERR_INVALID_ARG;
@@ -859,7 +865,7 @@ static esp_err_t servo_configuration_handler(httpd_req_t *request)
 
     if (err == ESP_ERR_NOT_ALLOWED) {
         return send_servo_configuration_response(
-            request, result, false, PASSTHROUGH_ACTIVE_MESSAGE, "409 Conflict");
+            request, result, false, bus_unavailable_message(), "409 Conflict");
     }
     ESP_LOGE(TAG, "Servo configuration update failed: %s", esp_err_to_name(err));
     if (err == ESP_ERR_INVALID_ARG) {
@@ -897,7 +903,7 @@ static esp_err_t send_servo_command_error(httpd_req_t *request, esp_err_t err,
         return send_api_error(request, invalid_state_status, invalid_state_message);
     }
     if (err == ESP_ERR_NOT_ALLOWED) {
-        return send_api_error(request, "409 Conflict", PASSTHROUGH_ACTIVE_MESSAGE);
+        return send_api_error(request, "409 Conflict", bus_unavailable_message());
     }
 
     ESP_LOGE(TAG, "Servo command failed: %s", esp_err_to_name(err));
@@ -1118,33 +1124,31 @@ static esp_err_t restart_handler(httpd_req_t *request)
     return send_json_response(request, response);
 }
 
-static esp_err_t passthrough_handler(httpd_req_t *request)
+static esp_err_t mode_handler(httpd_req_t *request)
 {
     cJSON *root = nullptr;
     esp_err_t err = read_json_body(request, &root);
     if (err != ESP_OK) {
         const bool too_large = err == ESP_ERR_INVALID_SIZE;
         return send_api_error(request, too_large ? "413 Payload Too Large" : "400 Bad Request",
-                              too_large ? "Passthrough request is too large"
-                                        : "Invalid passthrough request");
+                              too_large ? "Mode request is too large" : "Invalid mode request");
     }
-    const cJSON *enabled_item = cJSON_GetObjectItemCaseSensitive(root, "enabled");
-    if (!cJSON_IsBool(enabled_item)) {
-        cJSON_Delete(root);
-        return send_api_error(request, "400 Bad Request", "Enabled must be a boolean");
-    }
-    const bool enabled = cJSON_IsTrue(enabled_item);
+    const cJSON *mode_item = cJSON_GetObjectItemCaseSensitive(root, "mode");
+    bus_mode::Mode mode = bus_mode::Mode::Normal;
+    const bool valid = cJSON_IsString(mode_item) && bus_mode::parse_mode(mode_item->valuestring, &mode);
     cJSON_Delete(root);
+    if (!valid) {
+        return send_api_error(request, "400 Bad Request",
+                              "Mode must be normal, passthrough or snoop");
+    }
 
-    if (enabled != passthrough::is_active()) {
-        err = enabled ? passthrough::start() : passthrough::stop();
-        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-            ESP_LOGE(TAG, "Servo passthrough change failed: %s", esp_err_to_name(err));
-            return send_api_error(request, "500 Internal Server Error",
-                                  enabled ? "Unable to start servo passthrough"
-                                          : "Unable to stop servo passthrough");
-        }
+    if (mode != bus_mode::get_mode()) {
+        err = bus_mode::set_mode(mode);
         queue_status_update();
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Bus mode change failed: %s", esp_err_to_name(err));
+            return send_api_error(request, "500 Internal Server Error", "Unable to change bus mode");
+        }
     }
 
     cJSON *response = cJSON_CreateObject();
@@ -1152,7 +1156,7 @@ static esp_err_t passthrough_handler(httpd_req_t *request)
         return ESP_ERR_NO_MEM;
     }
     if (!cJSON_AddBoolToObject(response, "ok", true) ||
-        !cJSON_AddBoolToObject(response, "passthrough_active", passthrough::is_active())) {
+        !cJSON_AddStringToObject(response, "mode", bus_mode::mode_name(bus_mode::get_mode()))) {
         cJSON_Delete(response);
         return ESP_ERR_NO_MEM;
     }
@@ -1187,7 +1191,7 @@ static esp_err_t websocket_handler(httpd_req_t *request)
         err = servo::request_rescan();
         if (err == ESP_ERR_NOT_ALLOWED) {
             return send_text_frame(request,
-                                   "{\"type\":\"error\",\"message\":\"servo passthrough is active\"}");
+                                   "{\"type\":\"error\",\"message\":\"servo bus is not under controller control\"}");
         }
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "Servo rescan request failed: %s", esp_err_to_name(err));
@@ -1293,13 +1297,13 @@ esp_err_t start(void)
         return err;
     }
 
-    httpd_uri_t passthrough_page_uri = {};
-    passthrough_page_uri.uri = "/passthrough";
-    passthrough_page_uri.method = HTTP_GET;
-    passthrough_page_uri.handler = index_handler;
-    err = httpd_register_uri_handler(server, &passthrough_page_uri);
+    httpd_uri_t mode_page_uri = {};
+    mode_page_uri.uri = "/mode";
+    mode_page_uri.method = HTTP_GET;
+    mode_page_uri.handler = index_handler;
+    err = httpd_register_uri_handler(server, &mode_page_uri);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Passthrough page route registration failed: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "Mode page route registration failed: %s", esp_err_to_name(err));
         httpd_stop(server);
         server = nullptr;
         return err;
@@ -1438,13 +1442,13 @@ esp_err_t start(void)
         return err;
     }
 
-    httpd_uri_t passthrough_uri = {};
-    passthrough_uri.uri = "/api/system/passthrough";
-    passthrough_uri.method = HTTP_POST;
-    passthrough_uri.handler = passthrough_handler;
-    err = httpd_register_uri_handler(server, &passthrough_uri);
+    httpd_uri_t mode_uri = {};
+    mode_uri.uri = "/api/system/mode";
+    mode_uri.method = HTTP_POST;
+    mode_uri.handler = mode_handler;
+    err = httpd_register_uri_handler(server, &mode_uri);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Passthrough route registration failed: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "Mode route registration failed: %s", esp_err_to_name(err));
         httpd_stop(server);
         server = nullptr;
         return err;

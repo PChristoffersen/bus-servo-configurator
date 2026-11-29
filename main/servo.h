@@ -40,7 +40,7 @@ inline constexpr uint32_t BAUD_RATES[] {
     57600, 38400, 19200, 14400, 9600, 4800
 };
 
-/* Telemetry fields that can be learned from PC traffic during passthrough. */
+/* Telemetry fields that can be learned from observed traffic in passthrough or snoop mode. */
 enum SniffedField : uint8_t {
     SNIFFED_TORQUE_ENABLED,
     SNIFFED_POSITION,
@@ -76,7 +76,7 @@ struct ServoState {
     bool telemetry_valid;
     uint64_t telemetry_updated_at_ms;
     std::array<uint8_t, RAM_REGISTER_COUNT> ram_registers;
-    /* Passthrough sniffing: values come only from replies to PC queries. */
+    /* Passthrough/snoop: values come only from replies to another controller's queries. */
     bool sniffed;
     uint8_t sniffed_fields;  // Bitmask of SniffedField values seen
     uint32_t sniffed_seen_at_ms;  // Last valid reply, 0 if none yet
@@ -138,8 +138,9 @@ struct ServoConfigurationResult {
     EepromRegisterArray registers;
 };
 
-/* Initialize the servo UART and attach the protocol driver. */
-esp_err_t init(void);
+/* Initialize the servo UART and attach the protocol driver. With start_claimed
+ * the bus starts claimed (see claim_bus()), so nothing is ever transmitted. */
+esp_err_t init(bool start_claimed = false);
 esp_err_t scan(uint8_t first_id = MIN_ID, uint8_t last_id = MAX_ID);
 esp_err_t get_states(ServoStateArray &states, size_t *count);
 esp_err_t set_torque_enabled(uint8_t servo_id, bool enabled);
@@ -162,14 +163,18 @@ esp_err_t set_telemetry_intervals(uint32_t idle_ms, uint32_t moving_ms);
 esp_err_t reset_telemetry_intervals(void);
 esp_err_t set_telemetry_update_callback(TelemetryUpdateCallback callback);
 
-/* Claim the servo bus for passthrough. Telemetry polling stops and all bus
- * operations return ESP_ERR_NOT_ALLOWED until stop_passthrough() is called. */
-esp_err_t claim_passthrough(uint32_t *baud_rate);
+/* Claim the servo bus for passthrough or snoop. Telemetry polling stops and all
+ * bus operations return ESP_ERR_NOT_ALLOWED until release_bus() is called.
+ * Succeeds if the bus was claimed at init and no forwarding/snoop is running. */
+esp_err_t claim_bus(uint32_t *baud_rate);
 /* Forward raw bytes between the servo bus and host_port. Requires a claimed bus
  * and an installed driver on host_port. Forwarded bytes feed the bus metrics. */
 esp_err_t start_passthrough_forwarding(uart_port_t host_port);
-/* Stop forwarding, release the bus and request a rescan. */
-esp_err_t stop_passthrough(void);
-bool is_passthrough_active(void);
+/* Listen to the servo bus without ever transmitting. Requires a claimed bus.
+ * Observed traffic feeds the bus metrics and sniffed servo states. */
+esp_err_t start_snooping(void);
+/* Stop forwarding or snooping, release the bus and request a rescan. */
+esp_err_t release_bus(void);
+bool is_bus_claimed(void);
 
 }

@@ -1,6 +1,6 @@
 <script lang="ts">
   import ServoCard from "./ServoCard.svelte";
-  import type { ConnectionState, ServoTelemetry } from "../lib/device-types";
+  import type { BusMode, ConnectionState, ServoTelemetry } from "../lib/device-types";
 
   export let uptimeMs: number | null;
   export let busRxBytesPerSecond: number | null;
@@ -9,7 +9,7 @@
   export let responseMs: number | null;
   export let servos: ServoTelemetry[];
   export let connection: ConnectionState;
-  export let passthroughActive = false;
+  export let busMode: BusMode = "normal";
   export let onRescan: () => void;
 
   function formatUptime(milliseconds: number | null): string {
@@ -44,22 +44,23 @@
     </div>
     <div class="servo-list-actions">
       <span>{servos.length} detected</span>
-      <button class="text-button" type="button" on:click={onRescan} disabled={connection !== "Online" || passthroughActive}>
+      <button class="text-button" type="button" on:click={onRescan} disabled={connection !== "Online" || busMode !== "normal"}>
         Rescan bus
       </button>
     </div>
   </div>
 
-  {#if passthroughActive}
-    <p class="servo-empty passthrough-note">
-      Servo passthrough is active. Values are read from the PC's own queries and are only as
-      fresh as its polling; values not refreshed for 10 seconds are dimmed.
+  {#if busMode !== "normal"}
+    <p class="servo-empty mode-note">
+      {busMode === "snoop" ? "Snoop mode: listening to another controller on the bus." : "Servo passthrough is active."}
+      Values are read from that controller's own queries and are only as fresh as its polling;
+      values not refreshed for 10 seconds are dimmed.
     </p>
   {/if}
   {#if servos.length === 0}
     <p class="servo-empty">
-      {passthroughActive
-        ? "No servos seen yet. Servos appear when they answer the PC."
+      {busMode !== "normal"
+        ? "No servos seen yet. Servos appear when they answer the other controller."
         : "No servos detected. Rescan the bus after connecting or powering a servo."}
     </p>
   {:else}
@@ -75,7 +76,7 @@
   <article class="reading">
     <p class="reading-label"><span class="index">01</span> Bus utilization</p>
     <p class="reading-value">{formatBusUtilization(busUtilizationPercent)}</p>
-    <p class="reading-note">{passthroughActive ? "Forwarded passthrough traffic" : "All servo-bus traffic"}</p>
+    <p class="reading-note">{busMode === "passthrough" ? "Forwarded passthrough traffic" : busMode === "snoop" ? "Observed bus traffic" : "All servo-bus traffic"}</p>
   </article>
   <article class="reading">
     <p class="reading-label"><span class="index">02</span> Bus RX</p>

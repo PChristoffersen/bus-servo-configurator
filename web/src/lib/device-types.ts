@@ -1,5 +1,6 @@
 export type ConnectionState = "Connecting" | "Online" | "Offline" | "Invalid response";
-export type DeviceView = "status" | "servos" | "passthrough" | "settings";
+export type DeviceView = "status" | "servos" | "mode" | "settings";
+export type BusMode = "normal" | "passthrough" | "snoop";
 
 export type SniffedField =
   "torque_enabled" | "position" | "speed" | "load" |
@@ -23,7 +24,7 @@ export type ServoTelemetry = {
   telemetry_valid: boolean;
   telemetry_updated_at_ms: number;
   ram_registers_hex: string;
-  /* Present during servo passthrough: values come only from replies to PC queries. */
+  /* Present in passthrough/snoop mode: values come only from replies to another controller's queries. */
   sniffed?: boolean;
   last_seen_age_ms?: number;
   field_age_ms?: Partial<Record<SniffedField, number>>;
@@ -52,7 +53,7 @@ export type StatusMessage = {
   bus_utilization_percent: number;
   bus_rx_bytes_per_second: number;
   bus_tx_bytes_per_second: number;
-  passthrough_active?: boolean;
+  bus_mode?: BusMode;
   servos: ServoTelemetry[];
 };
 

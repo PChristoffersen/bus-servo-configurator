@@ -1,12 +1,13 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import DeviceHeader from "./components/DeviceHeader.svelte";
-  import PassthroughView from "./components/PassthroughView.svelte";
+  import ModeView from "./components/ModeView.svelte";
   import ServoDetailView from "./components/ServoDetailView.svelte";
   import ServosView from "./components/ServosView.svelte";
   import SettingsView from "./components/SettingsView.svelte";
   import StatusView from "./components/StatusView.svelte";
   import type {
+    BusMode,
     ConnectionState,
     DeviceView,
     EepromRegistersErrorMessage,
@@ -37,8 +38,8 @@
     if (pathname === "/settings") {
       return { view: "settings", servoId: null, servoDetailView: "telemetry", path: "/settings" };
     }
-    if (pathname === "/passthrough") {
-      return { view: "passthrough", servoId: null, servoDetailView: "telemetry", path: "/passthrough" };
+    if (pathname === "/mode") {
+      return { view: "mode", servoId: null, servoDetailView: "telemetry", path: "/mode" };
     }
     if (pathname === "/servos" || pathname === "/servos/") {
       return { view: "servos", servoId: null, servoDetailView: "telemetry", path: "/servos" };
@@ -73,7 +74,7 @@
   let busRxBytesPerSecond: number | null = null;
   let busTxBytesPerSecond: number | null = null;
   let busUtilizationPercent: number | null = null;
-  let passthroughActive = false;
+  let busMode: BusMode = "normal";
   let responseMs: number | null = null;
   let servos: ServoTelemetry[] = [];
   let eepromReadState: EepromReadState | null = null;
@@ -125,7 +126,7 @@
   function pathForView(view: DeviceView): string {
     if (view === "settings") return "/settings";
     if (view === "servos") return "/servos";
-    if (view === "passthrough") return "/passthrough";
+    if (view === "mode") return "/mode";
     return "/";
   }
 
@@ -183,7 +184,7 @@
     typeof message.bus_utilization_percent === "number" &&
     typeof message.bus_rx_bytes_per_second === "number" &&
     typeof message.bus_tx_bytes_per_second === "number" &&
-      (message.passthrough_active === undefined || typeof message.passthrough_active === "boolean") &&
+      (message.bus_mode === undefined || isBusMode(message.bus_mode)) &&
       Array.isArray(message.servos) &&
       message.servos.every(isServoTelemetry);
   }
@@ -230,14 +231,18 @@
       typeof message.message === "string";
   }
 
-  function setPassthroughActive(active: boolean) {
-    passthroughActive = active;
-    if (active) {
+  function isBusMode(value: unknown): value is BusMode {
+    return value === "normal" || value === "passthrough" || value === "snoop";
+  }
+
+  function setBusMode(mode: BusMode) {
+    busMode = mode;
+    if (mode !== "normal") {
       eepromReadState = null;
       if (activeView === "servos") {
-        // The servo bus belongs to the host while passthrough is active.
-        window.history.replaceState(null, "", "/passthrough");
-        setView("passthrough");
+        // The servo bus belongs to another controller outside normal mode.
+        window.history.replaceState(null, "", "/mode");
+        setView("mode");
       }
     }
   }
@@ -345,7 +350,7 @@
           busRxBytesPerSecond = message.bus_rx_bytes_per_second;
           busTxBytesPerSecond = message.bus_tx_bytes_per_second;
           busUtilizationPercent = message.bus_utilization_percent;
-          setPassthroughActive(message.passthrough_active === true);
+          setBusMode(message.bus_mode ?? "normal");
           servos = message.servos;
         } catch {
           connection = "Invalid response";
@@ -386,17 +391,17 @@
 </svelte:head>
 
 <main class="shell">
-  <DeviceHeader {activeView} {connection} {passthroughActive} onViewChange={openView} />
+  <DeviceHeader {activeView} {connection} {busMode} onViewChange={openView} />
 
   {#if activeView === "status"}
-    <StatusView {uptimeMs} {busRxBytesPerSecond} {busTxBytesPerSecond} {busUtilizationPercent} {responseMs} {servos} {connection} {passthroughActive} onRescan={requestRescan} />
+    <StatusView {uptimeMs} {busRxBytesPerSecond} {busTxBytesPerSecond} {busUtilizationPercent} {responseMs} {servos} {connection} {busMode} onRescan={requestRescan} />
   {/if}
 
-  {#if activeView === "passthrough"}
-    <PassthroughView {connection} {passthroughActive} {busRxBytesPerSecond} {busTxBytesPerSecond} {busUtilizationPercent} onChanged={setPassthroughActive} />
+  {#if activeView === "mode"}
+    <ModeView {connection} {busMode} {busRxBytesPerSecond} {busTxBytesPerSecond} {busUtilizationPercent} onChanged={setBusMode} />
   {/if}
 
-  {#if activeView === "servos" && !passthroughActive}
+  {#if activeView === "servos" && busMode === "normal"}
     {#if selectedServoId === null}
       <ServosView {servos} {connection} onRescan={requestRescan} onOpenServo={openServoConfig} />
     {:else}
@@ -423,14 +428,14 @@
 
   {#if settingsMounted}
     <div hidden={activeView !== "settings"}>
-      <SettingsView {connection} {passthroughActive} />
+      <SettingsView {connection} busAvailable={busMode === "normal"} />
     </div>
   {/if}
 
   <footer class="footer">
     <span>ESP32 servo bus controller</span>
     <span class:online={connection === "Online"}>
-      {#if passthroughActive}Servo passthrough{:else}{servos.length} {servos.length === 1 ? "servo" : "servos"} on bus{/if} · {connection} <b></b>
+      {#if busMode === "passthrough"}Servo passthrough{:else if busMode === "snoop"}Snooping {servos.length} {servos.length === 1 ? "servo" : "servos"}{:else}{servos.length} {servos.length === 1 ? "servo" : "servos"} on bus{/if} · {connection} <b></b>
     </span>
   </footer>
 </main>

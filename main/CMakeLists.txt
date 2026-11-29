@@ -56,12 +56,12 @@ endif()
 idf_component_register(
     SRCS 
         "board.cpp"
+        "bus_mode.cpp"
         "button.cpp"
         "console.cpp"
         "display.cpp"
         "idle_manager.cpp"
         "main.cpp"
-        "passthrough.cpp"
         "servo.cpp"
         "status_led.cpp"
         "web_server.cpp"

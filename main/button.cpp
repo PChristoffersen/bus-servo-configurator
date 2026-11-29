@@ -8,7 +8,7 @@
 
 #include "board.h"
 #include "idle_manager.h"
-#include "passthrough.h"
+#include "bus_mode.h"
 
 namespace button {
 
@@ -26,9 +26,9 @@ static void action_task(void *)
     while (true) {
         // Coalesce repeated long presses queued while a mode switch was in progress.
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        const esp_err_t err = passthrough::toggle();
+        const esp_err_t err = bus_mode::toggle_passthrough();
         if (err != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to toggle servo passthrough: %s", esp_err_to_name(err));
+            ESP_LOGE(TAG, "Failed to change bus mode: %s", esp_err_to_name(err));
         }
     }
 }

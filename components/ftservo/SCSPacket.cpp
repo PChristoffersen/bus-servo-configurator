@@ -101,6 +101,24 @@ bool SCSReplyMatcher::matchesPending(const SCSPacket &Reply, uint32_t TimeMs) co
 		   (pendingInstruction == INST_PING && pendingID == BROADCAST_ID);
 }
 
+bool SCSReplyMatcher::isExpectedReply(const SCSPacket &Packet, uint32_t TimeMs,
+									  uint32_t WindowMs) const
+{
+	if (Packet.Truncated || TimeMs - pendingTimeMs > WindowMs || !matchesPending(Packet, TimeMs)) {
+		return false;
+	}
+	const u8 expectedParams = pendingInstruction == INST_PING ? 0 : pendingLength;
+	if (Packet.ParamCount != expectedParams) {
+		return false;
+	}
+	// Replies follow within about a millisecond; a later identical packet is a resend
+	const bool sameAsRequest = Packet.Code == pendingInstruction &&
+		(pendingInstruction == INST_PING ||
+		 (pendingInstruction == INST_READ && Packet.Params[0] == pendingAddress &&
+		  Packet.Params[1] == pendingLength));
+	return !(sameAsRequest && TimeMs - pendingTimeMs >= RETRY_MIN_GAP_MS);
+}
+
 bool SCSReplyMatcher::onReply(const SCSPacket &Reply, uint32_t TimeMs, SCSReplyMatch *Match)
 {
 	if (Reply.Truncated) {

@@ -63,6 +63,7 @@ class SCSReplyMatcher
 {
 public:
 	static constexpr uint32_t REPLY_TIMEOUT_MS = 100;
+	static constexpr uint32_t RETRY_MIN_GAP_MS = 2;
 
 	void onRequest(const SCSPacket &Request, uint32_t TimeMs);
 	/*
@@ -71,6 +72,15 @@ public:
 	 * SYNC_READ with the requested length.
 	 */
 	bool onReply(const SCSPacket &Reply, uint32_t TimeMs, SCSReplyMatch *Match);
+	/*
+	 * For a stream where requests and replies share one line (e.g. listening on
+	 * the bus): true when Packet looks like the reply to the pending request,
+	 * i.e. it arrives within WindowMs, comes from an addressed servo and has the
+	 * expected parameter count. A copy of the pending request arriving at least
+	 * RETRY_MIN_GAP_MS later is a retry, not a reply. Anything else should be
+	 * treated as a request.
+	 */
+	bool isExpectedReply(const SCSPacket &Packet, uint32_t TimeMs, uint32_t WindowMs) const;
 	void reset();
 
 private:
