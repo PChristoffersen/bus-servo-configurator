@@ -389,6 +389,10 @@ static esp_err_t init_wifi(void)
 
         memcpy(config.sta.ssid, ssid, strlen(ssid));
         memcpy(config.sta.password, password, strlen(password));
+        // Scan every channel and join the strongest access point; the default fast
+        // scan takes the first match, which can be a distant mesh node.
+        config.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+        config.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
         ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_STA, &config), TAG, "Station configuration failed");
         show_wifi_status("STA CONNECTING", status_led::WifiStatus::Connecting);
         ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "Wi-Fi start failed");

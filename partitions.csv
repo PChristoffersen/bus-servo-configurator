@@ -1,0 +1,7 @@
+# Name,   Type, SubType, Offset,   Size
+# NVS keeps its original start address, so saved settings survive layout changes.
+# It fills the space below ota_0, which must start on a 64 KB boundary.
+nvs,      data, nvs,     0x9000,   0x15000
+otadata,  data, ota,     0x1e000,  0x2000
+ota_0,    app,  ota_0,   0x20000,  0x1E0000
+ota_1,    app,  ota_1,   0x200000, 0x1E0000

@@ -2,6 +2,7 @@
 #include <freertos/task.h>
 #include <esp_err.h>
 #include <esp_log.h>
+#include <esp_ota_ops.h>
 
 #include "board.h"
 #include "bus_mode.h"
@@ -33,6 +34,16 @@ extern "C" void app_main(void)
     const esp_err_t mode_err = bus_mode::restore_saved_mode();
     if (mode_err != ESP_OK) {
         ESP_LOGE("main", "Failed to restore bus mode: %s", esp_err_to_name(mode_err));
+    }
+
+    // Reaching here means the new firmware started fully; otherwise the bootloader
+    // rolls back to the previous image on the next reset.
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
+    if (esp_ota_get_state_partition(running, &state) == ESP_OK &&
+        state == ESP_OTA_IMG_PENDING_VERIFY) {
+        ESP_ERROR_CHECK(esp_ota_mark_app_valid_cancel_rollback());
+        ESP_LOGI("main", "Firmware update confirmed");
     }
 
     vTaskDelete(nullptr);

@@ -79,6 +79,14 @@ export type DeviceSettings = {
   servo_telemetry_moving_interval_ms: number;
   servo_telemetry_moving_interval_default_ms: number;
   servo_telemetry_intervals_saved: boolean;
+} & FirmwareInfo;
+
+export type FirmwareInfo = {
+  firmware_version: string;
+  firmware_build_id: string;
+  firmware_idf_version: string;
+  firmware_partition: string;
+  firmware_max_size: number;
 };
 
 export type NetworkDraft = Omit<DeviceSettings,
@@ -87,7 +95,7 @@ export type NetworkDraft = Omit<DeviceSettings,
   "servo_baud_rate" | "servo_baud_rate_default" | "servo_baud_rate_saved" | "servo_baud_rates" |
   "servo_telemetry_idle_interval_ms" | "servo_telemetry_idle_interval_default_ms" |
   "servo_telemetry_moving_interval_ms" | "servo_telemetry_moving_interval_default_ms" |
-  "servo_telemetry_intervals_saved"> & {
+  "servo_telemetry_intervals_saved" | keyof FirmwareInfo> & {
   sta_password: string;
   ap_password: string;
 };

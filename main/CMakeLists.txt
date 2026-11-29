@@ -80,6 +80,7 @@ idf_component_register(
         soc
     # Private dependencies
     PRIV_REQUIRES
+        app_update
         console
         button
         esp_event

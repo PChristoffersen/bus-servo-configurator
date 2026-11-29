@@ -1,5 +1,6 @@
 #include "web_server.h"
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
@@ -7,7 +8,10 @@
 
 #include <cJSON.h>
 #include <esp_http_server.h>
+#include <esp_app_desc.h>
+#include <esp_image_format.h>
 #include <esp_log.h>
+#include <esp_ota_ops.h>
 #include <esp_system.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
@@ -26,6 +30,10 @@ static constexpr size_t MAX_SETTINGS_BODY_SIZE = 1024;
 static constexpr size_t MAX_OPEN_SOCKETS = 4;
 static httpd_handle_t server = nullptr;
 static bool restart_scheduled = false;
+static bool ota_in_progress = false;
+static constexpr size_t OTA_CHUNK_SIZE = 4096;
+// Give up when no data arrives for this many receive timeouts (5 s each by default).
+static constexpr int OTA_MAX_IDLE_TIMEOUTS = 6;
 static portMUX_TYPE status_push_mux = portMUX_INITIALIZER_UNLOCKED;
 static bool status_push_work_pending = false;
 
@@ -548,6 +556,19 @@ static esp_err_t settings_get_handler(httpd_req_t *request)
                              telemetry_intervals.moving_default_ms);
     cJSON_AddBoolToObject(root, "servo_telemetry_intervals_saved",
                           telemetry_intervals.saved_in_nvs);
+
+    const esp_app_desc_t *app = esp_app_get_description();
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    // The compile date in the app description is only refreshed on a clean build,
+    // so the ELF hash identifies the build instead.
+    char build_id[9] = {};
+    esp_app_get_elf_sha256(build_id, sizeof(build_id));
+    cJSON_AddStringToObject(root, "firmware_version", app->version);
+    cJSON_AddStringToObject(root, "firmware_build_id", build_id);
+    cJSON_AddStringToObject(root, "firmware_idf_version", app->idf_ver);
+    cJSON_AddStringToObject(root, "firmware_partition", running ? running->label : "");
+    const esp_partition_t *update_slot = esp_ota_get_next_update_partition(nullptr);
+    cJSON_AddNumberToObject(root, "firmware_max_size", update_slot ? update_slot->size : 0);
 
     cJSON *baud_rates = cJSON_CreateArray();
     if (!baud_rates) {
@@ -1174,6 +1195,123 @@ static esp_err_t mode_handler(httpd_req_t *request)
     return send_json_response(request, response);
 }
 
+static esp_err_t ota_fail(httpd_req_t *request, esp_ota_handle_t handle, const char *status,
+                          const char *message)
+{
+    if (handle) {
+        esp_ota_abort(handle);
+    }
+    ota_in_progress = false;
+    ESP_LOGE(TAG, "Firmware update failed: %s", message);
+    // The client may still be sending; close the connection after replying.
+    httpd_resp_set_hdr(request, "Connection", "close");
+    return send_api_error(request, status, message);
+}
+
+static esp_err_t ota_handler(httpd_req_t *request)
+{
+    if (ota_in_progress || restart_scheduled) {
+        return send_api_error(request, "409 Conflict", "An update or restart is already in progress");
+    }
+    const esp_partition_t *target = esp_ota_get_next_update_partition(nullptr);
+    if (!target) {
+        return send_api_error(request, "500 Internal Server Error", "No update partition available");
+    }
+    const size_t total = request->content_len;
+    if (total == 0) {
+        return send_api_error(request, "400 Bad Request", "Firmware image is empty");
+    }
+    if (total > target->size) {
+        httpd_resp_set_hdr(request, "Connection", "close");
+        return send_api_error(request, "413 Payload Too Large", "Firmware image does not fit the update partition");
+    }
+
+    char *buffer = static_cast<char *>(malloc(OTA_CHUNK_SIZE));
+    if (!buffer) {
+        return send_api_error(request, "500 Internal Server Error", "Out of memory");
+    }
+    ota_in_progress = true;
+    ESP_LOGI(TAG, "Receiving %u byte firmware into %s", static_cast<unsigned>(total), target->label);
+
+    // Sequential writes erase flash as data arrives instead of all at once up front.
+    esp_ota_handle_t handle = 0;
+    esp_err_t err = esp_ota_begin(target, OTA_WITH_SEQUENTIAL_WRITES, &handle);
+    if (err != ESP_OK) {
+        free(buffer);
+        return ota_fail(request, 0, "500 Internal Server Error", "Unable to start the update");
+    }
+
+    size_t received = 0;
+    int idle_timeouts = 0;
+    while (received < total) {
+        const int length = httpd_req_recv(request, buffer, std::min(OTA_CHUNK_SIZE, total - received));
+        if (length == HTTPD_SOCK_ERR_TIMEOUT) {
+            // A vanished client would otherwise block the web server forever.
+            if (++idle_timeouts >= OTA_MAX_IDLE_TIMEOUTS) {
+                free(buffer);
+                return ota_fail(request, handle, "408 Request Timeout", "Upload stalled");
+            }
+            continue;
+        }
+        idle_timeouts = 0;
+        if (length <= 0) {
+            free(buffer);
+            return ota_fail(request, handle, "400 Bad Request", "Upload interrupted");
+        }
+        if (received == 0 && static_cast<uint8_t>(buffer[0]) != ESP_IMAGE_HEADER_MAGIC) {
+            free(buffer);
+            return ota_fail(request, handle, "400 Bad Request", "File is not an ESP32 application image");
+        }
+        if (esp_ota_write(handle, buffer, length) != ESP_OK) {
+            free(buffer);
+            return ota_fail(request, handle, "500 Internal Server Error", "Writing firmware failed");
+        }
+        received += length;
+    }
+    free(buffer);
+
+    // Validates the image checksum, hash and target chip.
+    err = esp_ota_end(handle);
+    if (err != ESP_OK) {
+        ota_in_progress = false;
+        ESP_LOGE(TAG, "Firmware image rejected: %s", esp_err_to_name(err));
+        return send_api_error(request, "400 Bad Request",
+                              err == ESP_ERR_OTA_VALIDATE_FAILED ? "Firmware image is invalid or corrupt"
+                                                                 : "Unable to finish the update");
+    }
+    esp_app_desc_t new_app = {};
+    err = esp_ota_get_partition_description(target, &new_app);
+    if (err != ESP_OK ||
+        strncmp(new_app.project_name, esp_app_get_description()->project_name,
+                sizeof(new_app.project_name)) != 0) {
+        ota_in_progress = false;
+        return send_api_error(request, "400 Bad Request", "Firmware is for a different project");
+    }
+    err = esp_ota_set_boot_partition(target);
+    if (err != ESP_OK) {
+        ota_in_progress = false;
+        ESP_LOGE(TAG, "Cannot select new boot partition: %s", esp_err_to_name(err));
+        return send_api_error(request, "500 Internal Server Error", "Unable to activate the new firmware");
+    }
+
+    cJSON *response = cJSON_CreateObject();
+    if (!response) {
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddBoolToObject(response, "ok", true);
+    cJSON_AddStringToObject(response, "version", new_app.version);
+    err = httpd_queue_work(server, restart_work, nullptr);
+    if (err != ESP_OK) {
+        cJSON_Delete(response);
+        ota_in_progress = false;
+        return send_api_error(request, "500 Internal Server Error",
+                              "Firmware installed; restart the device to run it");
+    }
+    restart_scheduled = true;
+    ESP_LOGW(TAG, "Firmware %s installed in %s; restarting", new_app.version, target->label);
+    return send_json_response(request, response);
+}
+
 static esp_err_t websocket_handler(httpd_req_t *request)
 {
     if (request->method == HTTP_GET) {
@@ -1247,7 +1385,7 @@ static esp_err_t websocket_handler(httpd_req_t *request)
 esp_err_t start(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 20;
+    config.max_uri_handlers = 22;
     // Status payloads copy the full servo state array onto the handler stack.
     config.stack_size = 8192;
     config.max_open_sockets = MAX_OPEN_SOCKETS;
@@ -1472,6 +1610,18 @@ esp_err_t start(void)
     err = httpd_register_uri_handler(server, &mode_uri);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Mode route registration failed: %s", esp_err_to_name(err));
+        httpd_stop(server);
+        server = nullptr;
+        return err;
+    }
+
+    httpd_uri_t ota_uri = {};
+    ota_uri.uri = "/api/system/firmware";
+    ota_uri.method = HTTP_POST;
+    ota_uri.handler = ota_handler;
+    err = httpd_register_uri_handler(server, &ota_uri);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Firmware route registration failed: %s", esp_err_to_name(err));
         httpd_stop(server);
         server = nullptr;
         return err;

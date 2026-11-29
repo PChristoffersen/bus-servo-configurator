@@ -786,6 +786,20 @@ h2 {
 }
 
 .system-heading { margin: 0; }
+.firmware-section { display: grid; grid-template-columns: minmax(0, 220px) minmax(0, 1fr); gap: 24px; border-top: 1px solid var(--rule); padding: 24px 0 36px; }
+.firmware-body { display: grid; gap: 14px; min-width: 0; }
+.firmware-info { display: grid; grid-template-columns: repeat(4, minmax(0, auto)); gap: 8px 28px; justify-content: start; margin: 0; }
+.firmware-info dt { color: var(--muted); font-size: 11px; }
+.firmware-info dd { margin: 4px 0 0; font: 12px/1.3 ui-monospace, "SFMono-Regular", Consolas, monospace; overflow-wrap: anywhere; }
+.firmware-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.firmware-file { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.firmware-file-button { position: relative; display: inline-flex; align-items: center; }
+.firmware-file-button:focus-within { outline: 2px solid #91a94b; outline-offset: 2px; }
+.firmware-file-button.disabled { cursor: not-allowed; opacity: 0.55; }
+.firmware-file-name { min-width: 0; max-width: 260px; overflow: hidden; color: var(--ink); font: 12px/1.3 ui-monospace, "SFMono-Regular", Consolas, monospace; text-overflow: ellipsis; white-space: nowrap; }
+.firmware-file-name.empty { color: var(--muted); }
+.firmware-progress { width: 100%; max-width: 420px; height: 6px; accent-color: var(--ink); }
+.firmware-section .field-caption { margin: 0; line-height: 1.55; }
 .system-heading .eyebrow { margin-bottom: 8px; color: #78856b; }
 .system-heading h3 { margin: 0; font-size: 22px; font-weight: 550; }
 .system-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; }
@@ -850,6 +864,8 @@ h2 {
   .servo-section { padding-top: 28px; }
   .reload-button { min-height: 34px; padding: 0 9px; font-size: 10px; }
   .system-section { align-items: flex-start; flex-direction: column; }
+  .firmware-section { grid-template-columns: 1fr; }
+  .firmware-info { grid-template-columns: repeat(2, minmax(0, auto)); }
 }
 
 @media (prefers-reduced-motion: reduce) {

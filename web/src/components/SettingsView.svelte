@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import FirmwareUpdate from "./FirmwareUpdate.svelte";
   import type { BusMode, ConnectionState, DeviceSettings, NetworkDraft } from "../lib/device-types";
 
   export let connection: ConnectionState;
@@ -466,9 +467,10 @@
       </section>
     </div>
   </div>
+  <FirmwareUpdate {connection} firmware={settings} onUpdated={() => void loadSettings()} />
   <section class="system-section" aria-labelledby="system-heading">
     <div class="section-heading system-heading">
-      <p class="eyebrow">04 / Device control</p>
+      <p class="eyebrow">05 / Device control</p>
       <h3 id="system-heading">System</h3>
     </div>
     <div class="system-actions">
