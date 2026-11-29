@@ -1,5 +1,6 @@
 <script lang="ts" context="module">
   import arrowBackIcon from "../assets/icons/material/arrow_back.svg?raw";
+  import buildIcon from "../assets/icons/material/build.svg?raw";
   import batteryAlertIcon from "../assets/icons/material/battery_alert.svg?raw";
   import deviceThermostatIcon from "../assets/icons/material/device_thermostat.svg?raw";
   import electricBoltIcon from "../assets/icons/material/electric_bolt.svg?raw";
@@ -14,6 +15,7 @@
   const ICONS = {
     arrow_back: arrowBackIcon,
     battery_alert: batteryAlertIcon,
+    build: buildIcon,
     device_thermostat: deviceThermostatIcon,
     electric_bolt: electricBoltIcon,
     front_hand: frontHandIcon,

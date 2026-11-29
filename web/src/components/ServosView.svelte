@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MaterialIcon from "./MaterialIcon.svelte";
   import ServoCard from "./ServoCard.svelte";
   import TorqueOffButton from "./TorqueOffButton.svelte";
   import type { ConnectionState, ServoTelemetry } from "../lib/device-types";
@@ -7,6 +8,7 @@
   export let connection: ConnectionState;
   export let onRescan: () => void;
   export let onOpenServo: (servoId: number) => void;
+  export let onSetup: () => void;
 </script>
 
 <section class="servo-telemetry servos-page" aria-labelledby="servos-heading">
@@ -17,6 +19,13 @@
     </div>
     <div class="servo-list-actions">
       <span>{servos.length} detected</span>
+      <!-- Setup renumbers whichever servo answers, so it is only offered for a lone servo. -->
+      {#if servos.length <= 1}
+        <button class="text-button icon-text-button" type="button" onclick={onSetup} disabled={connection !== "Online"}>
+          <MaterialIcon name="build" />
+          Set up servo
+        </button>
+      {/if}
       <TorqueOffButton disabled={connection !== "Online"} />
       <button class="text-button" type="button" onclick={onRescan} disabled={connection !== "Online"}>
         Rescan bus

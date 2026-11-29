@@ -268,6 +268,8 @@ h2 {
 .servo-list-heading .eyebrow { margin-bottom: 8px; color: #78856b; }
 .servo-list-heading h3 { margin: 0; font-size: 22px; font-weight: 550; }
 .servo-list-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; color: var(--muted); font-size: 11px; }
+.icon-text-button { display: inline-flex; align-items: center; gap: 7px; }
+.icon-text-button .material-icon { font-size: 16px; }
 .text-button.torque-off-button { display: inline-flex; align-items: center; gap: 7px; border-color: rgba(165, 65, 47, 0.45); color: #a5412f; }
 .torque-off-button .material-icon { font-size: 16px; }
 .text-button.torque-off-button:hover:not(:disabled) { border-color: #a5412f; background: rgba(165, 65, 47, 0.06); }
@@ -668,6 +670,10 @@ h2 {
   gap: 20px;
   margin-top: 24px;
 }
+.servo-setup-layout { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 20px; margin-top: 24px; }
+.servo-setup-layout .servo-values + .form-actions,
+.servo-setup-layout .servo-values + .form-message { margin-top: 18px; }
+.servo-setup-layout .form-message + .form-actions, .servo-setup-layout .register-message + .form-actions { margin-top: 14px; }
 .servo-config-sidebar { min-width: 0; display: grid; align-content: start; gap: 20px; }
 .servo-config-card {
   min-width: 0;
@@ -864,6 +870,7 @@ h2 {
   .servo-section { padding-top: 28px; }
   .reload-button { min-height: 34px; padding: 0 9px; font-size: 10px; }
   .system-section { align-items: flex-start; flex-direction: column; }
+  .servo-setup-layout { grid-template-columns: 1fr; }
   .firmware-section { grid-template-columns: 1fr; }
   .firmware-info { grid-template-columns: repeat(2, minmax(0, auto)); }
 }

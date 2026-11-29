@@ -27,7 +27,6 @@
   export let servoId: number;
   export let servo: ServoTelemetry | undefined;
   export let servoDetected: boolean;
-  export let detectedServoCount: number;
   export let connection: ConnectionState;
   export let eepromRegisters: RegisterValue[] | null;
   export let eepromLoading: boolean;
@@ -35,16 +34,6 @@
   export let onRefreshEeprom: (servoId: number) => void;
   export let onServoIdChange: (servoId: number) => void;
 
-  const SERVO_BAUD_RATES = [
-    { code: 0, rate: 1000000 },
-    { code: 1, rate: 500000 },
-    { code: 2, rate: 250000 },
-    { code: 3, rate: 128000 },
-    { code: 4, rate: 115200 },
-    { code: 5, rate: 76800 },
-    { code: 6, rate: 57600 },
-    { code: 7, rate: 38400 }
-  ];
   const MAX_POSITION_OFFSET = 4095;
   const POSITION_OFFSET_SIGN_BIT = 0x0800;
   const POSITION_OFFSET_MAGNITUDE_MASK = 0x07ff;
@@ -170,11 +159,6 @@
     return typeof error === "string" ? error : null;
   }
 
-  function formatBaudRate(code: number): string {
-    const option = SERVO_BAUD_RATES.find((item) => item.code === code);
-    return option ? `${option.rate.toLocaleString()} baud` : `Unsupported code ${code}`;
-  }
-
   function decodePositionOffset(encoded: number): number | null {
     if (!Number.isInteger(encoded) || encoded < 0 || encoded > MAX_POSITION_OFFSET) {
       return null;
@@ -200,8 +184,7 @@
   let requestedServoId: number | null = null;
   let lastProcessedRegisters: RegisterValue[] | null = null;
   let draftChangedSinceLoad = false;
-  let savingSection: "identity" | "settings" | null = null;
-  let identityMessage = "";
+  let savingSection: "settings" | null = null;
   let settingsMessage = "";
 
   $: if (servoId !== loadedServoId) {
@@ -211,13 +194,9 @@
     draftChangedSinceLoad = false;
     savedConfiguration = null;
     draft = emptyDraft();
-    identityMessage = "";
     settingsMessage = "";
   }
 
-  $: identityChanged = savedConfiguration !== null &&
-    (Number(draft.id) !== savedConfiguration.id ||
-      Number(draft.baudRateCode) !== savedConfiguration.baudRateCode);
   $: settingsChanged = savedConfiguration !== null &&
     (Number(draft.minAngleLimit) !== savedConfiguration.minAngleLimit ||
       Number(draft.maxAngleLimit) !== savedConfiguration.maxAngleLimit ||
@@ -268,12 +247,10 @@
   }
 
   async function submitConfiguration(
-    changes: Record<string, number>,
-    section: "identity" | "settings"
+    changes: Record<string, number>
   ) {
-    savingSection = section;
-    if (section === "identity") identityMessage = "";
-    else settingsMessage = "";
+    savingSection = "settings";
+    settingsMessage = "";
 
     try {
       const response = await fetch("/api/servos/config", {
@@ -295,46 +272,17 @@
       const message = payload.changed_field_count === 0
         ? "The servo already has these values."
         : "Servo settings saved.";
-      if (section === "identity") identityMessage = message;
-      else settingsMessage = message;
+      settingsMessage = message;
 
       if (payload.changed_field_count > 0 && payload.servo_id === servoId) {
         onRefreshEeprom(servoId);
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unable to save servo configuration.";
-      if (section === "identity") identityMessage = message;
-      else settingsMessage = message;
+      settingsMessage = message;
     } finally {
       savingSection = null;
     }
-  }
-
-  async function saveIdentity(event: SubmitEvent) {
-    event.preventDefault();
-    if (!savedConfiguration || detectedServoCount !== 1 || !identityChanged) return;
-
-    const nextId = Number(draft.id);
-    const nextBaudCode = Number(draft.baudRateCode);
-    const changes: Record<string, number> = {};
-    const summary: string[] = [];
-    if (nextId !== savedConfiguration.id) {
-      changes.id = nextId;
-      summary.push(`ID ${savedConfiguration.id} to ${nextId}`);
-    }
-    if (nextBaudCode !== savedConfiguration.baudRateCode) {
-      changes.baud_rate_code = nextBaudCode;
-      summary.push(
-        `baud rate ${formatBaudRate(savedConfiguration.baudRateCode)} to ${formatBaudRate(nextBaudCode)}`
-      );
-    }
-    if (Object.keys(changes).length === 0) return;
-    if (!window.confirm(
-      `Change ${summary.join(" and ")} for Servo ${servoId}? The controller baud rate will follow any baud change, and the servos will be rescanned.`
-    )) {
-      return;
-    }
-    await submitConfiguration(changes, "identity");
   }
 
   async function saveSettings(event: SubmitEvent) {
@@ -380,7 +328,7 @@
       changes.mode = nextMode;
     }
     if (Object.keys(changes).length === 0) return;
-    await submitConfiguration(changes, "settings");
+    await submitConfiguration(changes);
   }
 
   function setCurrentPositionAsAngleLimit(limit: "minAngleLimit" | "maxAngleLimit") {
@@ -426,7 +374,6 @@
       `Draft offset set to ${encodedOffset} (signed ${nextOffset}). Save to write it to the servo.`;
   }
 
-  $: identityReadOnly = detectedServoCount !== 1;
   $: canSave = connection === "Online" && savedConfiguration !== null &&
     savingSection === null && !eepromLoading;
   $: canSetCurrentPosition = connection === "Online" &&
@@ -486,75 +433,11 @@
       </dl>
     </section>
 
-    <section class="servo-config-card" aria-labelledby="servo-identity-heading">
-      <div class="section-heading">
-        <p class="eyebrow">02 / Identity</p>
-        <h3 id="servo-identity-heading">ID &amp; baud rate</h3>
-      </div>
-      <form class="settings-form" onsubmit={saveIdentity} oninput={() => draftChangedSinceLoad = true}>
-        <div class="servo-config-fields">
-          <label class="field">
-            <span>Servo ID</span>
-            <input
-              bind:value={draft.id}
-              type="number"
-              min="0"
-              max="253"
-              step="1"
-              required
-              readonly={identityReadOnly}
-              disabled={!savedConfiguration || savingSection !== null || eepromLoading}
-            />
-          </label>
-          <label class="field">
-            <span>Servo baud rate</span>
-            {#if identityReadOnly}
-              <input
-                type="text"
-                value={savedConfiguration ? formatBaudRate(savedConfiguration.baudRateCode) : ""}
-                readonly
-                disabled={!savedConfiguration || savingSection !== null || eepromLoading}
-              />
-            {:else}
-              <select
-                bind:value={draft.baudRateCode}
-                required
-                disabled={!savedConfiguration || savingSection !== null || eepromLoading}
-              >
-                {#if savedConfiguration && !SERVO_BAUD_RATES.some((item) => item.code === savedConfiguration?.baudRateCode)}
-                  <option value={String(savedConfiguration.baudRateCode)}>
-                    Unsupported code {savedConfiguration.baudRateCode}
-                  </option>
-                {/if}
-                {#each SERVO_BAUD_RATES as option}
-                  <option value={String(option.code)}>{option.rate.toLocaleString()} baud</option>
-                {/each}
-              </select>
-            {/if}
-          </label>
-        </div>
-        {#if detectedServoCount > 1}
-          <p class="field-caption">
-            ID and baud rate are read-only while multiple servos are connected. Connect one servo to change either value safely.
-          </p>
-        {/if}
-        <div class="form-actions">
-          <button
-            class="primary-button"
-            type="submit"
-            disabled={!canSave || identityReadOnly || !identityChanged}
-          >
-            Save
-          </button>
-          {#if identityMessage}<p class="form-message" role="status">{identityMessage}</p>{/if}
-        </div>
-      </form>
-    </section>
   </div>
 
   <section class="servo-config-card" aria-labelledby="servo-motion-heading">
     <div class="section-heading">
-      <p class="eyebrow">03 / Motion and tuning</p>
+      <p class="eyebrow">02 / Motion and tuning</p>
       <h3 id="servo-motion-heading">EEPROM settings</h3>
     </div>
     <form class="settings-form" onsubmit={saveSettings} oninput={() => draftChangedSinceLoad = true}>

@@ -1665,6 +1665,168 @@ esp_err_t update_configuration(uint8_t servo_id,
     return operation_err;
 }
 
+enum class SetupPing { None, One, Multiple };
+
+/* Must hold bus_mutex. Every servo answers a broadcast ping; replies either
+ * collide (bad checksum) or arrive back to back, so anything beyond one clean
+ * reply means more than one servo is connected. */
+static SetupPing setup_ping_locked(uint32_t baud_rate, SetupServoInfo *info)
+{
+    if (uart_set_baudrate(board::SERVO_UART_PORT, baud_rate) != ESP_OK) {
+        return SetupPing::None;
+    }
+    uart_flush_input(board::SERVO_UART_PORT);
+    for (int attempt = 0; attempt < 2; attempt++) {
+        const int id = bus.Ping(SERVO_BROADCAST_ID);
+        // Allow a second reply (6 bytes) to arrive even at the slowest rate.
+        vTaskDelay(pdMS_TO_TICKS(3));
+        size_t trailing = 0;
+        uart_get_buffered_data_len(board::SERVO_UART_PORT, &trailing);
+        if (trailing > 0 || (id < 0 && bus.getLastError() != ERR_NO_REPLY)) {
+            uart_flush_input(board::SERVO_UART_PORT);
+            return SetupPing::Multiple;
+        }
+        if (id >= 0 && id <= MAX_ID) {
+            *info = {};
+            info->id = static_cast<uint8_t>(id);
+            uint8_t model[2] = {};
+            if (bus.Read(info->id, SMS_STS_MODEL_L, model, sizeof(model)) == sizeof(model)) {
+                info->model_l = model[0];
+                info->model_h = model[1];
+                info->model_valid = true;
+            }
+            return SetupPing::One;
+        }
+    }
+    return SetupPing::None;
+}
+
+static void setup_restore_baud_locked(void)
+{
+    uart_set_baudrate(board::SERVO_UART_PORT, configured_baud_rate);
+    uart_flush_input(board::SERVO_UART_PORT);
+    reset_bus_metrics_baseline_locked();
+}
+
+esp_err_t setup_find_servo(bool all_baud_rates, SetupServoInfo *info)
+{
+    ESP_RETURN_ON_FALSE(info, ESP_ERR_INVALID_ARG, TAG, "Setup info output is null");
+    ESP_RETURN_ON_FALSE(bus_mutex, ESP_ERR_INVALID_STATE, TAG, "Servo bus not initialized");
+
+    xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    if (bus_claimed) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_NOT_ALLOWED;
+    }
+    size_t found_count = 0;
+    for (size_t code = 0; code < SERVO_EEPROM_BAUD_RATE_COUNT; code++) {
+        const uint32_t rate = SMS_STS_Ex::BaudRateCodes[code];
+        if (!all_baud_rates && rate != configured_baud_rate) {
+            continue;
+        }
+        SetupServoInfo candidate{};
+        const SetupPing ping = setup_ping_locked(rate, &candidate);
+        if (ping == SetupPing::Multiple) {
+            found_count = 2;
+            break;
+        }
+        if (ping == SetupPing::One) {
+            candidate.baud_rate_code = static_cast<uint8_t>(code);
+            *info = candidate;
+            found_count++;
+        }
+    }
+    setup_restore_baud_locked();
+    xSemaphoreGive(bus_mutex);
+
+    if (found_count == 0) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    return found_count == 1 ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+esp_err_t setup_apply(uint8_t id, uint8_t baud_rate_code, uint8_t new_id,
+                      uint8_t new_baud_rate_code, SetupServoInfo *result)
+{
+    ESP_RETURN_ON_FALSE(result, ESP_ERR_INVALID_ARG, TAG, "Setup result output is null");
+    ESP_RETURN_ON_FALSE(id <= MAX_ID && new_id <= MAX_ID &&
+                            baud_rate_code < SERVO_EEPROM_BAUD_RATE_COUNT &&
+                            new_baud_rate_code < SERVO_EEPROM_BAUD_RATE_COUNT,
+                        ESP_ERR_INVALID_ARG, TAG, "Invalid setup values");
+    ESP_RETURN_ON_FALSE(bus_mutex, ESP_ERR_INVALID_STATE, TAG, "Servo bus not initialized");
+
+    xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    if (bus_claimed) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_NOT_ALLOWED;
+    }
+    if (detected_servo_count > 1) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    // Re-identify first so a swapped or added servo is never renumbered by mistake.
+    SetupServoInfo present{};
+    const SetupPing ping = setup_ping_locked(SMS_STS_Ex::BaudRateCodes[baud_rate_code], &present);
+    if (ping != SetupPing::One || present.id != id) {
+        setup_restore_baud_locked();
+        xSemaphoreGive(bus_mutex);
+        return ping == SetupPing::Multiple ? ESP_ERR_INVALID_STATE : ESP_ERR_NOT_FOUND;
+    }
+
+    esp_err_t err = ESP_OK;
+    uint8_t active_id = id;
+    bool eeprom_unlocked = false;
+    if (bus.EnableTorque(active_id, 0) != 1 || bus.UnlockEpromVerified(active_id) != 1) {
+        err = ESP_FAIL;
+    } else {
+        eeprom_unlocked = true;
+    }
+    if (err == ESP_OK && new_id != id) {
+        if (bus.writeByte(active_id, SMS_STS_ID, new_id) == 1 || bus.waitResponsive(new_id) == 1) {
+            active_id = new_id;
+        } else {
+            err = ESP_FAIL;
+        }
+    }
+    uint32_t active_rate = SMS_STS_Ex::BaudRateCodes[baud_rate_code];
+    if (err == ESP_OK && new_baud_rate_code != baud_rate_code) {
+        // The servo switches rate right after acknowledging, so the reply may be lost.
+        bus.writeByte(active_id, SMS_STS_BAUD_RATE, new_baud_rate_code);
+        active_rate = SMS_STS_Ex::BaudRateCodes[new_baud_rate_code];
+        uart_set_baudrate(board::SERVO_UART_PORT, active_rate);
+        uart_flush_input(board::SERVO_UART_PORT);
+        if (bus.waitResponsive(active_id) != 1) {
+            err = ESP_FAIL;
+        }
+    }
+    if (eeprom_unlocked && bus.LockEpromVerified(active_id) != 1 && err == ESP_OK) {
+        err = ESP_FAIL;
+    }
+
+    if (err == ESP_OK) {
+        uint8_t id_value = 0;
+        uint8_t baud_value = 0;
+        if (bus.Read(active_id, SMS_STS_ID, &id_value, 1) != 1 ||
+            bus.Read(active_id, SMS_STS_BAUD_RATE, &baud_value, 1) != 1 ||
+            id_value != new_id || baud_value != new_baud_rate_code) {
+            err = ESP_ERR_INVALID_RESPONSE;
+        }
+    }
+    if (err == ESP_OK) {
+        *result = present;
+        result->id = new_id;
+        result->baud_rate_code = new_baud_rate_code;
+    }
+    setup_restore_baud_locked();
+    xSemaphoreGive(bus_mutex);
+
+    ESP_LOGI(TAG, "Setup servo %u @%u -> %u @%u: %s", id, baud_rate_code, new_id,
+             new_baud_rate_code, esp_err_to_name(err));
+    request_rescan();
+    return err;
+}
+
 esp_err_t get_bus_metrics(BusMetrics *metrics)
 {
     ESP_RETURN_ON_FALSE(metrics, ESP_ERR_INVALID_ARG, TAG, "Bus metrics output is null");

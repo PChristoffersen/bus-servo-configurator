@@ -158,6 +158,25 @@ esp_err_t update_configuration(uint8_t servo_id,
                                const ServoConfigurationUpdate &update,
                                ServoConfigurationResult *result);
 esp_err_t get_bus_metrics(BusMetrics *metrics);
+
+/* Setup helper: identify and renumber a single servo connected on its own. */
+struct SetupServoInfo {
+    uint8_t id;
+    uint8_t baud_rate_code;
+    uint8_t model_l;
+    uint8_t model_h;
+    bool model_valid;
+};
+/* Broadcast-ping at the bus baud rate, or at every servo baud rate when
+ * all_baud_rates is set. Returns ESP_ERR_NOT_FOUND when nothing answers and
+ * ESP_ERR_INVALID_STATE when more than one servo answers. */
+esp_err_t setup_find_servo(bool all_baud_rates, SetupServoInfo *info);
+/* Write a new ID and baud rate to the servo found by setup_find_servo() and
+ * verify them by reading back at the new rate. The controller keeps its own
+ * bus baud rate. Refused (ESP_ERR_INVALID_STATE) when more than one servo is
+ * connected. */
+esp_err_t setup_apply(uint8_t id, uint8_t baud_rate_code, uint8_t new_id,
+                      uint8_t new_baud_rate_code, SetupServoInfo *result);
 esp_err_t request_rescan(void);
 esp_err_t get_baud_rate(uint32_t *baud_rate, bool *saved_in_nvs, uint32_t *default_baud_rate);
 esp_err_t set_baud_rate(uint32_t baud_rate);

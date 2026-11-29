@@ -3,6 +3,7 @@
   import DeviceHeader from "./components/DeviceHeader.svelte";
   import ModeView from "./components/ModeView.svelte";
   import ServoDetailView from "./components/ServoDetailView.svelte";
+  import ServoSetupView from "./components/ServoSetupView.svelte";
   import ServosView from "./components/ServosView.svelte";
   import SettingsView from "./components/SettingsView.svelte";
   import StatusView from "./components/StatusView.svelte";
@@ -23,6 +24,7 @@
     servoId: number | null;
     servoDetailView: ServoDetailViewMode;
     path: string;
+    setup?: boolean;
   };
   type EepromReadState = {
     servoId: number;
@@ -40,6 +42,9 @@
     }
     if (pathname === "/mode") {
       return { view: "mode", servoId: null, servoDetailView: "telemetry", path: "/mode" };
+    }
+    if (pathname === "/servos/setup" || pathname === "/servos/setup/") {
+      return { view: "servos", servoId: null, servoDetailView: "telemetry", path: "/servos/setup", setup: true };
     }
     if (pathname === "/servos" || pathname === "/servos/") {
       return { view: "servos", servoId: null, servoDetailView: "telemetry", path: "/servos" };
@@ -68,6 +73,7 @@
   let activeView: DeviceView = initialRoute.view;
   let selectedServoId: number | null = initialRoute.servoId;
   let selectedServoDetailView: ServoDetailViewMode = initialRoute.servoDetailView;
+  let servoSetupOpen = "setup" in initialRoute && initialRoute.setup === true;
   let settingsMounted = activeView === "settings";
   let connection: ConnectionState = "Connecting";
   let busRxBytesPerSecond: number | null = null;
@@ -113,9 +119,11 @@
   function setView(
     view: DeviceView,
     servoId: number | null = null,
-    servoDetailView: ServoDetailViewMode = "telemetry"
+    servoDetailView: ServoDetailViewMode = "telemetry",
+    setup = false
   ) {
     activeView = view;
+    servoSetupOpen = view === "servos" && setup;
     selectedServoId = view === "servos" ? servoId : null;
     selectedServoDetailView = view === "servos" && servoId !== null
       ? servoDetailView
@@ -173,7 +181,14 @@
     if (window.location.pathname !== route.path) {
       window.history.replaceState(null, "", route.path);
     }
-    setView(route.view, route.servoId, route.servoDetailView);
+    setView(route.view, route.servoId, route.servoDetailView, route.setup === true);
+  }
+
+  function openServoSetup() {
+    if (window.location.pathname !== "/servos/setup") {
+      window.history.pushState(null, "", "/servos/setup");
+    }
+    setView("servos", null, "telemetry", true);
   }
 
   function isStatusMessage(value: unknown): value is StatusMessage {
@@ -402,13 +417,14 @@
   {/if}
 
   {#if activeView === "servos" && busMode === "normal"}
-    {#if selectedServoId === null}
-      <ServosView {servos} {connection} onRescan={requestRescan} onOpenServo={openServoConfig} />
+    {#if servoSetupOpen}
+      <ServoSetupView {connection} {servos} statusReceived={busModeKnown} onBack={openServos} />
+    {:else if selectedServoId === null}
+      <ServosView {servos} {connection} onRescan={requestRescan} onOpenServo={openServoConfig} onSetup={openServoSetup} />
     {:else}
       <ServoDetailView
         servoId={selectedServoId}
         servo={servos.find((item) => item.id === selectedServoId)}
-        detectedServoCount={servos.length}
         onServoIdChange={updateSelectedServoId}
         detailView={selectedServoDetailView}
         onDetailViewChange={(view) => {

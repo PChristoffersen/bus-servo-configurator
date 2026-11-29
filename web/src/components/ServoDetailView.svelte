@@ -6,7 +6,6 @@
 
   export let servoId: number;
   export let servo: ServoTelemetry | undefined;
-  export let detectedServoCount: number;
   export let onServoIdChange: (servoId: number) => void;
   export let detailView: "telemetry" | "registers";
   export let onDetailViewChange: (view: "telemetry" | "registers") => void;
@@ -54,7 +53,6 @@
       {servoId}
       {servo}
       servoDetected={servo !== undefined}
-      {detectedServoCount}
       {connection}
       {eepromRegisters}
       {eepromLoading}

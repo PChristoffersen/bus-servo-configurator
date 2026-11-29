@@ -981,6 +981,100 @@ static esp_err_t servo_torque_handler(httpd_req_t *request)
     return send_servo_command_success(request);
 }
 
+static esp_err_t send_setup_servo(httpd_req_t *request, const servo::SetupServoInfo &info)
+{
+    cJSON *response = cJSON_CreateObject();
+    if (!response) {
+        return ESP_ERR_NO_MEM;
+    }
+    if (!cJSON_AddBoolToObject(response, "ok", true) ||
+        !cJSON_AddNumberToObject(response, "id", info.id) ||
+        !cJSON_AddNumberToObject(response, "baud_rate_code", info.baud_rate_code) ||
+        !cJSON_AddNumberToObject(response, "baud_rate", servo::BAUD_RATES[info.baud_rate_code]) ||
+        !cJSON_AddBoolToObject(response, "model_valid", info.model_valid) ||
+        !cJSON_AddNumberToObject(response, "model_l", info.model_l) ||
+        !cJSON_AddNumberToObject(response, "model_h", info.model_h)) {
+        cJSON_Delete(response);
+        return ESP_ERR_NO_MEM;
+    }
+    return send_json_response(request, response);
+}
+
+static esp_err_t setup_find_handler(httpd_req_t *request)
+{
+    cJSON *root = nullptr;
+    if (read_json_body(request, &root) != ESP_OK) {
+        return send_api_error(request, "400 Bad Request", "Invalid setup request");
+    }
+    const bool all_baud_rates = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "all_baud_rates"));
+    cJSON_Delete(root);
+
+    servo::SetupServoInfo info{};
+    const esp_err_t err = servo::setup_find_servo(all_baud_rates, &info);
+    if (err == ESP_ERR_NOT_FOUND) {
+        return send_api_error(request, "404 Not Found",
+                              all_baud_rates ? "No servo answered at any baud rate"
+                                             : "No servo answered at the bus baud rate");
+    }
+    if (err == ESP_ERR_INVALID_STATE) {
+        return send_api_error(request, "409 Conflict",
+                              "More than one servo answered; connect only the servo to set up");
+    }
+    if (err == ESP_ERR_NOT_ALLOWED) {
+        return send_api_error(request, "409 Conflict", bus_unavailable_message());
+    }
+    if (err != ESP_OK) {
+        return send_api_error(request, "500 Internal Server Error", "Servo search failed");
+    }
+    return send_setup_servo(request, info);
+}
+
+static esp_err_t setup_apply_handler(httpd_req_t *request)
+{
+    cJSON *root = nullptr;
+    if (read_json_body(request, &root) != ESP_OK) {
+        return send_api_error(request, "400 Bad Request", "Invalid setup request");
+    }
+    uint32_t values[4] = {};
+    const char *keys[4] = {"id", "baud_rate_code", "new_id", "new_baud_rate_code"};
+    const uint32_t maximums[4] = {servo::MAX_ID, servo::SERVO_EEPROM_BAUD_RATE_COUNT - 1,
+                                  servo::MAX_ID, servo::SERVO_EEPROM_BAUD_RATE_COUNT - 1};
+    for (size_t i = 0; i < 4; i++) {
+        bool present = false;
+        if (!get_optional_uint(root, keys[i], maximums[i], &present, &values[i]) || !present) {
+            cJSON_Delete(root);
+            return send_api_error(request, "400 Bad Request",
+                                  "IDs must be 0-253 and baud rate codes 0-7");
+        }
+    }
+    cJSON_Delete(root);
+
+    servo::SetupServoInfo info{};
+    const esp_err_t err = servo::setup_apply(
+        static_cast<uint8_t>(values[0]), static_cast<uint8_t>(values[1]),
+        static_cast<uint8_t>(values[2]), static_cast<uint8_t>(values[3]), &info);
+    if (err == ESP_ERR_NOT_FOUND) {
+        return send_api_error(request, "404 Not Found",
+                              "The servo no longer answers with that ID; search again");
+    }
+    if (err == ESP_ERR_NOT_ALLOWED) {
+        return send_api_error(request, "409 Conflict", bus_unavailable_message());
+    }
+    if (err == ESP_ERR_INVALID_STATE) {
+        return send_api_error(request, "409 Conflict",
+                              "More than one servo is connected; connect only the servo to set up");
+    }
+    if (err == ESP_ERR_INVALID_RESPONSE) {
+        return send_api_error(request, "500 Internal Server Error",
+                              "The servo did not keep the new values");
+    }
+    if (err != ESP_OK) {
+        return send_api_error(request, "500 Internal Server Error",
+                              "Writing the servo failed; search again to see its current state");
+    }
+    return send_setup_servo(request, info);
+}
+
 static esp_err_t servo_torque_off_all_handler(httpd_req_t *request)
 {
     const esp_err_t err = servo::disable_all_torque();
@@ -1385,7 +1479,7 @@ static esp_err_t websocket_handler(httpd_req_t *request)
 esp_err_t start(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 22;
+    config.max_uri_handlers = 24;
     // Status payloads copy the full servo state array onto the handler stack.
     config.stack_size = 8192;
     config.max_open_sockets = MAX_OPEN_SOCKETS;
@@ -1553,6 +1647,24 @@ esp_err_t start(void)
         httpd_stop(server);
         server = nullptr;
         return err;
+    }
+
+    httpd_uri_t setup_find_uri = {};
+    setup_find_uri.uri = "/api/servos/setup/find";
+    setup_find_uri.method = HTTP_POST;
+    setup_find_uri.handler = setup_find_handler;
+    httpd_uri_t setup_apply_uri = {};
+    setup_apply_uri.uri = "/api/servos/setup/apply";
+    setup_apply_uri.method = HTTP_POST;
+    setup_apply_uri.handler = setup_apply_handler;
+    for (const httpd_uri_t *uri : {&setup_find_uri, &setup_apply_uri}) {
+        err = httpd_register_uri_handler(server, uri);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Setup route registration failed: %s", esp_err_to_name(err));
+            httpd_stop(server);
+            server = nullptr;
+            return err;
+        }
     }
 
     httpd_uri_t servo_torque_off_all_uri = {};
