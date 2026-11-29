@@ -928,3 +928,12 @@ h2 {
 .packet-log-table tr.log-reply td { color: var(--muted); }
 .packet-log-table tr.log-reply td.packet-log-detail { color: #263228; }
 .packet-log-table tr.log-problem td { background: rgba(214, 108, 78, 0.1); color: #8f3a22; }
+.packet-log-stats { display: grid; gap: 8px; }
+.packet-log-stats-table { border: 1px solid var(--rule); background: rgba(255, 255, 255, 0.28); }
+.packet-log-stats-table th { position: static; }
+.packet-log-stats-table tbody tr { cursor: pointer; }
+.packet-log-stats-table tbody tr:not(.selected):hover td { background: rgba(32, 40, 32, 0.05); }
+.packet-log-stats-table tbody tr.selected td { background: var(--ink); color: var(--acid); }
+.packet-log-stats-table td:last-child { width: 100%; }
+.packet-log-bus-stats { margin: 0; }
+.packet-log-bus-stats .problem { color: #8f3a22; }

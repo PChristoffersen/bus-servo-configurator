@@ -172,13 +172,6 @@
     setView("servos", servoId, detailView);
   }
 
-  function updateSelectedServoId(servoId: number) {
-    const path = selectedServoDetailView === "telemetry"
-      ? `/servos/${servoId}`
-      : `/servos/${servoId}/${selectedServoDetailView}`;
-    window.history.replaceState(null, "", path);
-    setView("servos", servoId, selectedServoDetailView);
-  }
 
   function openServos() {
     openView("servos");
@@ -310,6 +303,9 @@
     let logTimer: number | undefined;
     let logRequestPending = false;
     let logRequestedAt = 0;
+    /* Closes the current socket and schedules a reconnect, even if the close handshake never completes. */
+    let dropConnection: (() => void) | undefined;
+    const PONG_TIMEOUT_MS = 6000;
     let reconnectTimer: number | undefined;
     let requestStartedAt = 0;
     let pingPending = false;
@@ -334,7 +330,12 @@
     }
 
     function sendPing() {
-      if (socket?.readyState !== WebSocket.OPEN || pingPending) return;
+      if (socket?.readyState !== WebSocket.OPEN) return;
+      if (pingPending) {
+        // A socket can stay "open" after the device or a proxy dropped it; no pong means it is dead.
+        if (performance.now() - requestStartedAt > PONG_TIMEOUT_MS) dropConnection?.();
+        return;
+      }
       requestStartedAt = performance.now();
       pingPending = true;
       socket.send("ping");
@@ -360,6 +361,7 @@
       });
 
       currentSocket.addEventListener("message", (event: MessageEvent) => {
+        if (closed) return;
         try {
           if (event.data instanceof ArrayBuffer) {
             logRequestPending = false;
@@ -410,7 +412,10 @@
         }
       });
 
-      currentSocket.addEventListener("close", () => {
+      let closed = false;
+      function handleClose() {
+        if (closed) return;
+        closed = true;
         window.clearInterval(pingTimer);
         window.clearInterval(logTimer);
         logRequestPending = false;
@@ -423,9 +428,15 @@
           };
         }
         connection = "Offline";
+        if (socket === currentSocket) socket = undefined;
         if (active) reconnectTimer = window.setTimeout(connect, 1500);
-      });
+      }
 
+      dropConnection = () => {
+        currentSocket.close();
+        handleClose();
+      };
+      currentSocket.addEventListener("close", handleClose);
       currentSocket.addEventListener("error", () => currentSocket.close());
     }
 
@@ -454,7 +465,7 @@
   {/if}
 
   {#if activeView === "mode"}
-    <ModeView {connection} {busMode} {busRxBytesPerSecond} {busTxBytesPerSecond} {busUtilizationPercent} onChanged={setBusMode} />
+    <ModeView {connection} {busMode} {busModeKnown} {busRxBytesPerSecond} {busTxBytesPerSecond} {busUtilizationPercent} onChanged={setBusMode} />
   {/if}
 
   {#if activeView === "log"}
@@ -470,7 +481,6 @@
       <ServoDetailView
         servoId={selectedServoId}
         servo={servos.find((item) => item.id === selectedServoId)}
-        onServoIdChange={updateSelectedServoId}
         detailView={selectedServoDetailView}
         onDetailViewChange={(view) => {
           if (selectedServoId !== null) openServoDetailView(selectedServoId, view);

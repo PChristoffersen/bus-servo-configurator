@@ -90,11 +90,8 @@ struct EepromRegisterValue {
     uint8_t value;
 };
 
+/* ID and baud rate are changed with setup_apply(), which re-identifies the servo first. */
 struct ServoConfigurationUpdate {
-    bool set_id;
-    uint8_t id;
-    bool set_baud_rate;
-    uint8_t baud_rate_code;
     bool set_min_angle_limit;
     uint16_t min_angle_limit;
     bool set_max_angle_limit;
@@ -134,9 +131,7 @@ using EepromRegisterArray = std::array<EepromRegisterValue, EEPROM_REGISTER_COUN
 
 struct ServoConfigurationResult {
     uint8_t servo_id;
-    uint8_t baud_rate_code;
     size_t changed_field_count;
-    bool identity_changed;
     EepromRegisterArray registers;
 };
 

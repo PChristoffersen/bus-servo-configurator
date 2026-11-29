@@ -4,6 +4,8 @@
 
   export let connection: ConnectionState;
   export let busMode: BusMode;
+  /* False until the device has reported its mode; busMode is only a placeholder then. */
+  export let busModeKnown: boolean;
   export let busRxBytesPerSecond: number | null;
   export let busTxBytesPerSecond: number | null;
   export let busUtilizationPercent: number | null;
@@ -100,10 +102,10 @@
       {#each MODES as option (option.mode)}
       <label class={`mode-option ${option.mode}`}>
         <input type="radio" name="bus-mode" value={option.mode} bind:group={selectedMode}
-          disabled={pending} />
+          disabled={pending || !busModeKnown} />
         <strong>
           {option.title}
-          {#if busMode === option.mode}<span class="mode-current">Active</span>{/if}
+          {#if busModeKnown && busMode === option.mode}<span class="mode-current">Active</span>{/if}
         </strong>
         <span>
           {#if option.mode === "normal"}
@@ -128,15 +130,17 @@
   </p>
   <div class="form-actions">
     <button class="primary-button" type="button" onclick={() => void applyMode()}
-      disabled={pending || connection !== "Online" || selectedMode === busMode}>
+      disabled={pending || !busModeKnown || connection !== "Online" || selectedMode === busMode}>
       {pending ? "Switching..." : "Apply mode"}
     </button>
-    {#if message}<p class="form-message" role="status">{message}</p>{/if}
+    {#if !busModeKnown}
+      <p class="form-message" role="status">Waiting for the device to report its mode…</p>
+    {:else if message}<p class="form-message" role="status">{message}</p>{/if}
   </div>
   {#if errorMessage}<p class="notice error" role="alert">{errorMessage}</p>{/if}
 </section>
 
-{#if busMode !== "normal"}
+{#if busModeKnown && busMode !== "normal"}
   <section class="readings mode-readings" aria-label="Observed traffic">
     <article class="reading">
       <p class="reading-label"><span class="index">01</span> Bus utilization</p>

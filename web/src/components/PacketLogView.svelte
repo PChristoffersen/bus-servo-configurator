@@ -7,7 +7,9 @@
     entriesToCsv,
     instructionName,
     isProblem,
+    logStats,
     packetLog,
+    statusFlagNames,
     sourceLabel,
     type LogEntry
   } from "../lib/packet-log";
@@ -87,6 +89,33 @@
   $: rows = filtered.slice(-MAX_ROWS);
   $: if (rows) void scrollToNewest();
   $: problemCount = $packetLog.entries.filter(isProblem).length;
+  $: stats = logStats($packetLog.entries);
+  /* IDs that never answered and were asked only once or twice are probes (e.g. a bus scan);
+   * a servo that is polled repeatedly without answering stays visible. */
+  const PROBE_MAX_REQUESTS = 2;
+  $: listedServos = stats.servos.filter((item) => item.replies > 0 || item.requests > PROBE_MAX_REQUESTS);
+  $: probedIds = stats.servos.filter((item) => item.replies === 0 && item.requests <= PROBE_MAX_REQUESTS);
+
+  function replyRate(item: { replies: number; missing: number }): string {
+    const expected = item.replies + item.missing;
+    return expected === 0 ? "--" : `${Math.round((item.replies / expected) * 100)} %`;
+  }
+
+  /* 1, 2, 3, 5 -> "1–3, 5" */
+  function formatIdRanges(ids: number[]): string {
+    const parts: string[] = [];
+    for (let i = 0; i < ids.length; i++) {
+      let end = i;
+      while (end + 1 < ids.length && ids[end + 1] === ids[end] + 1) end++;
+      parts.push(end > i ? `${ids[i]}–${ids[end]}` : String(ids[i]));
+      i = end;
+    }
+    return parts.join(", ");
+  }
+
+  function toggleIdFilter(id: number) {
+    idFilter = idFilter === String(id) ? "all" : String(id);
+  }
 </script>
 
 <section class="servo-telemetry packet-log" aria-labelledby="packet-log-heading">
@@ -114,6 +143,54 @@
 
   {#if connection !== "Online"}
     <p class="reading-note packet-log-note">Not connected; logging resumes when the device is back online.</p>
+  {/if}
+
+  {#if $packetLog.entries.length > 0}
+    <div class="packet-log-stats">
+      <table class="packet-log-table packet-log-stats-table">
+        <thead>
+          <tr>
+            <th>Servo</th>
+            <th>Requests</th>
+            <th>Replies</th>
+            <th>Missing</th>
+            <th title="Replies divided by replies plus missing replies">Reply rate</th>
+            <th>Error replies</th>
+            <th>Error flags seen</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each listedServos as item (item.id)}
+            <tr
+              class:log-problem={item.missing > 0 || item.errorReplies > 0}
+              class:selected={idFilter === String(item.id)}
+              title="Show only this servo in the log"
+              onclick={() => toggleIdFilter(item.id)}
+            >
+              <td>{item.id}</td>
+              <td>{item.requests}</td>
+              <td>{item.replies}</td>
+              <td>{item.missing}</td>
+              <td>{replyRate(item)}</td>
+              <td>{item.errorReplies}</td>
+              <td>{statusFlagNames(item.flags).join(", ")}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+      {#if probedIds.length > 0}
+        <p class="reading-note packet-log-bus-stats">
+          {probedIds.length} other {probedIds.length === 1 ? "ID was" : "IDs were"} probed without a reply
+          (for example a bus scan): {formatIdRanges(probedIds.map((item) => item.id))}
+        </p>
+      {/if}
+      <p class="reading-note packet-log-bus-stats">
+        Whole bus: {stats.broadcastRequests} broadcast requests ·
+        <span class:problem={stats.badChecksums > 0}>{stats.badChecksums} bad checksums</span> ·
+        <span class:problem={stats.noiseBytes > 0}>{stats.noiseBytes} stray bytes</span> ·
+        <span class:problem={stats.droppedPackets > 0}>{stats.droppedPackets} packets not decoded</span>
+      </p>
+    </div>
   {/if}
 
   <div class="packet-log-filters">

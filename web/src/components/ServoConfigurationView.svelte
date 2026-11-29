@@ -18,9 +18,7 @@
     ok: boolean;
     error?: string;
     servo_id: number;
-    baud_rate_code: number;
     changed_field_count: number;
-    identity_changed: boolean;
     registers?: RegisterValue[];
   };
 
@@ -32,7 +30,6 @@
   export let eepromLoading: boolean;
   export let eepromError: string | null;
   export let onRefreshEeprom: (servoId: number) => void;
-  export let onServoIdChange: (servoId: number) => void;
 
   const MAX_POSITION_OFFSET = 4095;
   const POSITION_OFFSET_SIGN_BIT = 0x0800;
@@ -140,14 +137,9 @@
       Number.isInteger(response.servo_id) &&
       response.servo_id >= 0 &&
       response.servo_id <= 253 &&
-      typeof response.baud_rate_code === "number" &&
-      Number.isInteger(response.baud_rate_code) &&
-      response.baud_rate_code >= 0 &&
-      response.baud_rate_code <= 7 &&
       typeof response.changed_field_count === "number" &&
       Number.isInteger(response.changed_field_count) &&
       response.changed_field_count >= 0 &&
-      typeof response.identity_changed === "boolean" &&
       (response.error === undefined || typeof response.error === "string") &&
       (response.registers === undefined ||
         (Array.isArray(response.registers) && response.registers.every(isRegisterValue)));
@@ -238,11 +230,6 @@
         draftChangedSinceLoad = false;
         lastProcessedRegisters = result.registers;
       }
-    }
-    if (result.identity_changed && result.servo_id !== servoId) {
-      loadedServoId = result.servo_id;
-      requestedServoId = null;
-      onServoIdChange(result.servo_id);
     }
   }
 

@@ -47,16 +47,37 @@ public:
 	SCSDecodeResult decode(u8 Byte, SCSPacket *Packet);
 	/* Bytes discarded outside packet frames since the last call. */
 	u32 takeSkippedBytes();
+
+	using Sink = void (*)(void *Context, SCSDecodeResult Result, const SCSPacket &Packet);
+	/*
+	 * Stream decoding with resynchronisation. Like decode(), but after a bad
+	 * checksum the bytes following that frame's header are scanned again, so
+	 * packets swallowed by a corrupted length byte are still reported. Every
+	 * completed packet (valid or bad checksum) is passed to Emit.
+	 */
+	void push(u8 Byte, Sink Emit, void *Context);
+	/*
+	 * The line went idle: a frame cannot continue across a gap, so an
+	 * unfinished frame is dropped and its bytes after the header are scanned
+	 * again for packets that started inside it.
+	 */
+	void abandon(Sink Emit, void *Context);
+	bool inFrame() const { return state != State::Header1; }
 	void reset();
 
 private:
 	enum class State : u8 { Header1, Header2, Id, Length, Data };
+
+	// Re-decode Count bytes; CountSkipped controls whether unmatched bytes count as noise.
+	void replay(const u8 *Bytes, size_t Count, bool CountSkipped, Sink Emit, void *Context);
+	size_t frameBytesAfterHeader(u8 *Out) const;
 
 	State state = State::Header1;
 	u8 id = 0;
 	u8 length = 0;
 	u8 index = 0;
 	u32 skipped = 0;
+	bool countSkipped = true;  // Off while replaying bytes of an already reported bad frame
 	u8 data[UINT8_MAX];
 };
 

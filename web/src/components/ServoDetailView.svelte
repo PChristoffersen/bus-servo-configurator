@@ -7,7 +7,6 @@
 
   export let servoId: number;
   export let servo: ServoTelemetry | undefined;
-  export let onServoIdChange: (servoId: number) => void;
   export let detailView: "telemetry" | "registers" | "history";
   export let onDetailViewChange: (view: "telemetry" | "registers" | "history") => void;
   export let onBack: () => void;
@@ -67,7 +66,6 @@
       {eepromLoading}
       {eepromError}
       {onRefreshEeprom}
-      {onServoIdChange}
     />
   {:else if detailView === "history"}
     <ServoHistoryView {servoId} />

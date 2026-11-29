@@ -107,9 +107,11 @@ export function applyLogFrame(buffer: ArrayBuffer): boolean {
   const firstSeq = view.getUint32(2, true);
   const boardLastSeq = view.getUint32(6, true);
   if (boardLastSeq < state.lastSeq) {
-    /* The board restarted and its sequence started over. */
-    state.lastSeq = 0;
+    /* The board restarted and its sequence started over; the old entries belong to another session. */
+    state = { entries: [], missed: 0, lastSeq: 0 };
     lastRequest = undefined;
+    resyncOnNextFrame = false;
+    packetLog.set(state);
   }
   if (resyncOnNextFrame) {
     resyncOnNextFrame = false;
@@ -152,6 +154,69 @@ export function applyLogFrame(buffer: ArrayBuffer): boolean {
     packetLog.set({ ...state });
   }
   return state.lastSeq < boardLastSeq && added.length > 0;
+}
+
+export type ServoLogStats = {
+  id: number;
+  requests: number;
+  replies: number;
+  missing: number;
+  errorReplies: number;
+  /* Union of the error flags seen in this servo's replies. */
+  flags: number;
+};
+
+export type BusLogStats = {
+  servos: ServoLogStats[];
+  broadcastRequests: number;
+  badChecksums: number;
+  noiseBytes: number;
+  droppedPackets: number;
+};
+
+/* Totals per servo; bad frames are counted for the whole bus because their ID cannot be trusted. */
+export function logStats(entries: LogEntry[]): BusLogStats {
+  const servos = new Map<number, ServoLogStats>();
+  const stats: BusLogStats = { servos: [], broadcastRequests: 0, badChecksums: 0, noiseBytes: 0, droppedPackets: 0 };
+  const servo = (id: number) => {
+    let item = servos.get(id);
+    if (!item) {
+      item = { id, requests: 0, replies: 0, missing: 0, errorReplies: 0, flags: 0 };
+      servos.set(id, item);
+    }
+    return item;
+  };
+  for (const entry of entries) {
+    switch (entry.kind) {
+      case "request":
+        if (entry.id === 0xfe) stats.broadcastRequests++;
+        else servo(entry.id).requests++;
+        break;
+      case "reply": {
+        const item = servo(entry.id);
+        item.replies++;
+        if (entry.code !== 0) {
+          item.errorReplies++;
+          item.flags |= entry.code;
+        }
+        break;
+      }
+      case "missing_reply":
+        servo(entry.id).missing++;
+        break;
+      case "bad_checksum":
+        stats.badChecksums++;
+        break;
+      case "noise":
+        stats.noiseBytes += entry.value;
+        break;
+      case "dropped":
+        stats.droppedPackets += entry.value;
+        break;
+    }
+  }
+  stats.servos = [...servos.values()].sort((a, b) => a.id - b.id);
+  return stats;
 }
 
 export function currentLogSeq(): number {

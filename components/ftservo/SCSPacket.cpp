@@ -22,7 +22,7 @@ SCSDecodeResult SCSPacketDecoder::decode(u8 Byte, SCSPacket *Packet)
 	case State::Header1:
 		if (Byte == 0xFF) {
 			state = State::Header2;
-		} else {
+		} else if (countSkipped) {
 			skipped++;
 		}
 		break;
@@ -30,7 +30,7 @@ SCSDecodeResult SCSPacketDecoder::decode(u8 Byte, SCSPacket *Packet)
 		if (Byte == 0xFF) {
 			state = State::Id;
 		} else {
-			skipped += 2;
+			if (countSkipped) skipped += 2;
 			state = State::Header1;
 		}
 		break;
@@ -47,7 +47,7 @@ SCSDecodeResult SCSPacketDecoder::decode(u8 Byte, SCSPacket *Packet)
 		if (Byte >= 2) {
 			state = State::Data;
 		} else {
-			skipped += 4;
+			if (countSkipped) skipped += 4;
 			state = State::Header1;
 		}
 		break;
@@ -74,6 +74,69 @@ SCSDecodeResult SCSPacketDecoder::decode(u8 Byte, SCSPacket *Packet)
 		}
 	}
 	return SCSDecodeResult::None;
+}
+
+size_t SCSPacketDecoder::frameBytesAfterHeader(u8 *Out) const
+{
+	size_t count = 0;
+	if (state == State::Length || state == State::Data) {
+		Out[count++] = id;
+	}
+	if (state == State::Data) {
+		Out[count++] = length;
+		memcpy(Out + count, data, index);
+		count += index;
+	}
+	return count;
+}
+
+void SCSPacketDecoder::replay(const u8 *Bytes, size_t Count, bool CountSkipped, Sink Emit, void *Context)
+{
+	const bool countBefore = countSkipped;
+	countSkipped = CountSkipped;
+	SCSPacket packet;
+	for (size_t i = 0; i < Count; i++) {
+		const SCSDecodeResult result = decode(Bytes[i], &packet);
+		if (result != SCSDecodeResult::None) {
+			// Bad frames found while replaying are reported but not replayed again.
+			Emit(Context, result, packet);
+		}
+	}
+	countSkipped = countBefore;
+}
+
+void SCSPacketDecoder::push(u8 Byte, Sink Emit, void *Context)
+{
+	// Captured before decode() moves on: the frame's bytes after its header.
+	u8 frame[2 + UINT8_MAX];
+	const bool completesFrame = state == State::Data && index + 1U == length;
+	size_t frameCount = 0;
+	if (completesFrame) {
+		frameCount = frameBytesAfterHeader(frame);
+		frame[frameCount++] = Byte;
+	}
+	SCSPacket packet;
+	const SCSDecodeResult result = decode(Byte, &packet);
+	if (result == SCSDecodeResult::None) {
+		return;
+	}
+	Emit(Context, result, packet);
+	if (result == SCSDecodeResult::BadChecksum) {
+		// The bad frame was already reported; its bytes are not noise as well.
+		replay(frame, frameCount, false, Emit, Context);
+	}
+}
+
+void SCSPacketDecoder::abandon(Sink Emit, void *Context)
+{
+	// Each pass drops at least the header, so this ends.
+	while (state != State::Header1) {
+		u8 frame[2 + UINT8_MAX];
+		const size_t count = frameBytesAfterHeader(frame);
+		skipped += state == State::Header2 ? 1 : 2;  // Header bytes of the dropped frame
+		state = State::Header1;
+		replay(frame, count, true, Emit, Context);
+	}
 }
 
 void SCSPacketDecoder::reset()

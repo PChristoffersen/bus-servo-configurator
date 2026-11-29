@@ -570,11 +570,6 @@ static constexpr SniffFieldRange SNIFFED_FIELD_RANGES[SNIFFED_FIELD_COUNT] {
 // Only used by the telemetry task, which consumes the sniff queue in order.
 static SCSReplyMatcher sniff_matcher;
 
-static uint32_t sniff_now_ms(void)
-{
-    return static_cast<uint32_t>(esp_timer_get_time() / 1000);
-}
-
 static void queue_sniff_item(const SniffPacket &item)
 {
     // Never block forwarding; a dropped packet only costs a telemetry sample and a log entry.
@@ -583,32 +578,82 @@ static void queue_sniff_item(const SniffPacket &item)
     }
 }
 
-static void feed_sniff_decoder(SCSPacketDecoder *decoder, const uint8_t *bytes, int count,
-                               SniffSource source)
+/* One direction of sniffed traffic: the decoder plus when its bytes were last read. */
+struct SniffStream {
+    SCSPacketDecoder decoder;
+    SniffSource source;
+    uint64_t last_read_us = 0;
+    uint64_t at_us = 0;  // Time of the byte being decoded, for emitted packets
+};
+
+/* A frame is sent without pauses, so a frame still open after the line was idle
+ * for this long is broken and gets abandoned. */
+static uint64_t sniff_idle_gap_us(void)
+{
+    return std::max<uint64_t>(5000, 30ULL * 10'000'000ULL / configured_baud_rate);
+}
+
+static void emit_sniffed_packet(void *context, SCSDecodeResult result, const SCSPacket &packet)
+{
+    auto *stream = static_cast<SniffStream *>(context);
+    SniffPacket item;
+    item.source = stream->source;
+    item.at_us = stream->at_us;
+    item.at_ms = static_cast<uint32_t>(item.at_us / 1000);
+    const uint32_t skipped = stream->decoder.takeSkippedBytes();
+    if (skipped > 0) {
+        item.kind = SniffKind::Noise;
+        item.skipped = static_cast<uint16_t>(std::min<uint32_t>(skipped, UINT16_MAX));
+        queue_sniff_item(item);
+    }
+    item.kind = result == SCSDecodeResult::Packet ? SniffKind::Packet : SniffKind::BadChecksum;
+    item.skipped = 0;
+    item.packet = packet;
+    queue_sniff_item(item);
+}
+
+static void abandon_sniff_frame(SniffStream *stream)
+{
+    if (!stream->decoder.inFrame()) {
+        return;
+    }
+    stream->at_us = stream->last_read_us;
+    stream->decoder.abandon(emit_sniffed_packet, stream);
+    const uint32_t skipped = stream->decoder.takeSkippedBytes();
+    if (skipped > 0) {
+        SniffPacket noise;
+        noise.source = stream->source;
+        noise.kind = SniffKind::Noise;
+        noise.skipped = static_cast<uint16_t>(std::min<uint32_t>(skipped, UINT16_MAX));
+        noise.at_us = stream->at_us;
+        noise.at_ms = static_cast<uint32_t>(noise.at_us / 1000);
+        queue_sniff_item(noise);
+    }
+}
+
+static void feed_sniff_decoder(SniffStream *stream, const uint8_t *bytes, int count)
 {
     /* The chunk was read just now; earlier bytes arrived one character time
      * (10 bits) apart before that. Gaps inside the chunk are not visible. */
     const uint64_t read_at_us = static_cast<uint64_t>(esp_timer_get_time());
     const uint64_t byte_ns = 10'000'000'000ULL / configured_baud_rate;
-    SniffPacket item;
-    item.source = source;
+    const uint64_t first_byte_us = read_at_us - (static_cast<uint64_t>(count) * byte_ns) / 1000;
+    if (stream->last_read_us != 0 && first_byte_us > stream->last_read_us + sniff_idle_gap_us()) {
+        abandon_sniff_frame(stream);
+    }
     for (int i = 0; i < count; i++) {
-        const SCSDecodeResult result = decoder->decode(bytes[i], &item.packet);
-        if (result == SCSDecodeResult::None) {
-            continue;
-        }
-        item.at_us = read_at_us - (static_cast<uint64_t>(count - 1 - i) * byte_ns) / 1000;
-        item.at_ms = static_cast<uint32_t>(item.at_us / 1000);
-        const uint32_t skipped = decoder->takeSkippedBytes();
-        if (skipped > 0) {
-            SniffPacket noise = item;
-            noise.kind = SniffKind::Noise;
-            noise.skipped = static_cast<uint16_t>(std::min<uint32_t>(skipped, UINT16_MAX));
-            queue_sniff_item(noise);
-        }
-        item.kind = result == SCSDecodeResult::Packet ? SniffKind::Packet : SniffKind::BadChecksum;
-        item.skipped = 0;
-        queue_sniff_item(item);
+        stream->at_us = read_at_us - (static_cast<uint64_t>(count - 1 - i) * byte_ns) / 1000;
+        stream->decoder.push(bytes[i], emit_sniffed_packet, stream);
+    }
+    stream->last_read_us = read_at_us;
+}
+
+/* Called when a read timed out: the line is idle, so an open frame is broken. */
+static void sniff_line_idle(SniffStream *stream)
+{
+    if (stream->last_read_us != 0 &&
+        static_cast<uint64_t>(esp_timer_get_time()) > stream->last_read_us + sniff_idle_gap_us()) {
+        abandon_sniff_frame(stream);
     }
 }
 
@@ -868,12 +913,14 @@ static void passthrough_task(void *arg)
         route->to_servo ? board::SERVO_UART_PORT : passthrough_host_port;
     uint64_t *counter = route->to_servo ? &passthrough_tx_byte_count : &passthrough_rx_byte_count;
     uint8_t buffer[PASSTHROUGH_CHUNK_SIZE];
-    SCSPacketDecoder decoder;
+    SniffStream stream;
+    stream.source = route->to_servo ? SniffSource::Host : SniffSource::Servo;
 
     while (!passthrough_stop_requested) {
         // Block for the first byte, then drain whatever else is already buffered.
         int length = uart_read_bytes(source, buffer, 1, pdMS_TO_TICKS(PASSTHROUGH_READ_TIMEOUT_MS));
         if (length <= 0) {
+            sniff_line_idle(&stream);
             continue;
         }
         size_t buffered = 0;
@@ -888,8 +935,7 @@ static void passthrough_task(void *arg)
         if (written > 0) {
             add_passthrough_bytes(counter, route->to_servo ? written : length);
         }
-        feed_sniff_decoder(&decoder, buffer, length,
-                           route->to_servo ? SniffSource::Host : SniffSource::Servo);
+        feed_sniff_decoder(&stream, buffer, length);
     }
 
     xEventGroupSetBits(passthrough_events, route->done_bit);
@@ -899,13 +945,15 @@ static void passthrough_task(void *arg)
 static void snoop_task(void *)
 {
     uint8_t buffer[PASSTHROUGH_CHUNK_SIZE];
-    SCSPacketDecoder decoder;
+    SniffStream stream;
+    stream.source = SniffSource::Bus;
 
     // Receive only: nothing in snoop mode ever writes to the servo UART.
     while (!passthrough_stop_requested) {
         int length = uart_read_bytes(board::SERVO_UART_PORT, buffer, 1,
                                      pdMS_TO_TICKS(PASSTHROUGH_READ_TIMEOUT_MS));
         if (length <= 0) {
+            sniff_line_idle(&stream);
             continue;
         }
         size_t buffered = 0;
@@ -917,7 +965,7 @@ static void snoop_task(void *)
             }
         }
         add_passthrough_bytes(&passthrough_rx_byte_count, length);
-        feed_sniff_decoder(&decoder, buffer, length, SniffSource::Bus);
+        feed_sniff_decoder(&stream, buffer, length);
     }
 
     xEventGroupSetBits(passthrough_events, SNOOP_DONE);
@@ -1608,11 +1656,6 @@ esp_err_t update_configuration(uint8_t servo_id,
                         "Servo configuration result is null");
     ESP_RETURN_ON_FALSE(servo_id <= MAX_ID, ESP_ERR_INVALID_ARG, TAG,
                         "Invalid servo ID for configuration update");
-    ESP_RETURN_ON_FALSE(!update.set_id || update.id <= MAX_ID, ESP_ERR_INVALID_ARG, TAG,
-                        "Configured servo ID is out of range");
-    ESP_RETURN_ON_FALSE(!update.set_baud_rate ||
-                            update.baud_rate_code < SERVO_EEPROM_BAUD_RATE_COUNT,
-                        ESP_ERR_INVALID_ARG, TAG, "Servo EEPROM baud rate code is unsupported");
     ESP_RETURN_ON_FALSE(!update.set_min_angle_limit || update.min_angle_limit <= 4095,
                         ESP_ERR_INVALID_ARG, TAG, "Minimum angle limit is out of range");
     ESP_RETURN_ON_FALSE(!update.set_max_angle_limit || update.max_angle_limit <= 4095,
@@ -1654,7 +1697,6 @@ esp_err_t update_configuration(uint8_t servo_id,
     }
 
     uint8_t current_id = 0;
-    uint8_t current_baud_code = 0;
     uint8_t current_p = 0;
     uint8_t current_i = 0;
     uint8_t current_d = 0;
@@ -1665,7 +1707,6 @@ esp_err_t update_configuration(uint8_t servo_id,
     uint8_t current_mode = 0;
     const bool configuration_found =
         get_eeprom_register_value(current_registers, SMS_STS_ID, &current_id) &&
-        get_eeprom_register_value(current_registers, SMS_STS_BAUD_RATE, &current_baud_code) &&
         get_eeprom_register_word(current_registers, SMS_STS_MIN_ANGLE_LIMIT_L, &current_min_angle) &&
         get_eeprom_register_word(current_registers, SMS_STS_MAX_ANGLE_LIMIT_L, &current_max_angle) &&
         get_eeprom_register_word(current_registers, SMS_STS_MAX_TORQUE_L, &current_max_torque) &&
@@ -1679,9 +1720,6 @@ esp_err_t update_configuration(uint8_t servo_id,
         return ESP_ERR_INVALID_STATE;
     }
 
-    const uint8_t next_id = update.set_id ? update.id : current_id;
-    const uint8_t next_baud_code =
-        update.set_baud_rate ? update.baud_rate_code : current_baud_code;
     const uint16_t next_min_angle =
         update.set_min_angle_limit ? update.min_angle_limit : current_min_angle;
     const uint16_t next_max_angle =
@@ -1691,8 +1729,6 @@ esp_err_t update_configuration(uint8_t servo_id,
         return ESP_ERR_INVALID_ARG;
     }
 
-    const bool id_changed = next_id != current_id;
-    const bool baud_changed = next_baud_code != current_baud_code;
     const bool min_angle_changed = next_min_angle != current_min_angle;
     const bool max_angle_changed = next_max_angle != current_max_angle;
     const bool p_changed = update.set_p_coefficient && update.p_coefficient != current_p;
@@ -1705,22 +1741,15 @@ esp_err_t update_configuration(uint8_t servo_id,
     const uint8_t next_mode = update.set_mode ? update.mode : current_mode;
     const bool mode_changed = next_mode != current_mode;
     const size_t requested_change_count =
-        static_cast<size_t>(id_changed) + static_cast<size_t>(baud_changed) +
         static_cast<size_t>(min_angle_changed) + static_cast<size_t>(max_angle_changed) +
         static_cast<size_t>(p_changed) + static_cast<size_t>(i_changed) +
         static_cast<size_t>(d_changed) + static_cast<size_t>(max_torque_changed) +
         static_cast<size_t>(position_offset_changed) + static_cast<size_t>(mode_changed);
     result->servo_id = current_id;
-    result->baud_rate_code = current_baud_code;
     result->registers = current_registers;
     if (requested_change_count == 0) {
         xSemaphoreGive(bus_mutex);
         return ESP_OK;
-    }
-
-    if ((id_changed || baud_changed) && detected_servo_count != 1) {
-        xSemaphoreGive(bus_mutex);
-        return ESP_ERR_INVALID_STATE;
     }
 
     uint8_t torque_value = 0;
@@ -1735,23 +1764,9 @@ esp_err_t update_configuration(uint8_t servo_id,
         return ESP_ERR_INVALID_STATE;
     }
 
-    const uint32_t previous_baud_rate = configured_baud_rate;
-    const bool previous_baud_rate_saved = baud_rate_saved_in_nvs;
-    const uint32_t next_baud_rate =
-        baud_changed ? SMS_STS_Ex::BaudRateCodes[next_baud_code] : configured_baud_rate;
-    bool baud_rate_storage_prepared = false;
-    if (baud_changed) {
-        err = save_baud_rate(next_baud_rate);
-        if (err != ESP_OK) {
-            xSemaphoreGive(bus_mutex);
-            return err;
-        }
-        baud_rate_storage_prepared = true;
-    }
-
     bool eeprom_may_be_unlocked = false;
     bool torque_disabled = torque_value == 0;
-    uint8_t active_id = current_id;
+    const uint8_t active_id = current_id;
     esp_err_t operation_err = ESP_OK;
     detected_servos[servo_index].mode_valid = false;
     if (!torque_disabled) {
@@ -1796,67 +1811,17 @@ esp_err_t update_configuration(uint8_t servo_id,
     write_word(SMS_STS_OFS_L, update.position_offset, position_offset_changed);
     write_byte(SMS_STS_MODE, next_mode, mode_changed);
 
-    if (operation_err == ESP_OK && id_changed) {
-        if (bus.writeByte(active_id, SMS_STS_ID, next_id) == 1 || bus.waitResponsive(next_id) == 1) {
-            active_id = next_id;
-            detected_servos[servo_index].id = active_id;
-            set_eeprom_register_value(&result->registers, SMS_STS_ID, active_id);
-            result->servo_id = active_id;
-            result->changed_field_count++;
-            result->identity_changed = true;
-        } else {
-            operation_err = ESP_FAIL;
-        }
-    }
-
-    bool baud_register_written = false;
-    if (operation_err == ESP_OK && baud_changed) {
-        if (bus.writeByte(active_id, SMS_STS_BAUD_RATE, next_baud_code) != 1) {
-            operation_err = ESP_FAIL;
-        } else {
-            baud_register_written = true;
-            set_eeprom_register_value(&result->registers, SMS_STS_BAUD_RATE, next_baud_code);
-            result->baud_rate_code = next_baud_code;
-            result->changed_field_count++;
-            result->identity_changed = true;
-            err = uart_set_baudrate(board::SERVO_UART_PORT, next_baud_rate);
-            if (err == ESP_OK) {
-                configured_baud_rate = next_baud_rate;
-                baud_rate_saved_in_nvs = true;
-                reset_bus_metrics_baseline_locked();
-            } else {
-                ESP_LOGE(TAG, "Servo baud rate changed but controller UART update failed: %s",
-                         esp_err_to_name(err));
-                operation_err = err;
-            }
-        }
-    }
-
-    if (baud_rate_storage_prepared && !baud_register_written) {
-        const esp_err_t restore_err = previous_baud_rate_saved
-            ? save_baud_rate(previous_baud_rate)
-            : clear_saved_baud_rate();
-        if (restore_err != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to restore saved controller baud rate: %s",
-                     esp_err_to_name(restore_err));
-            if (operation_err == ESP_OK) operation_err = restore_err;
-        }
-    }
-
     if (eeprom_may_be_unlocked && bus.LockEpromVerified(active_id) != 1) {
         if (operation_err == ESP_OK) operation_err = ESP_FAIL;
     }
 
     detected_servos[servo_index].torque_enabled = !torque_disabled;
     detected_servos[servo_index].telemetry_valid = false;
-    result->servo_id = active_id;
     if (operation_err == ESP_OK) {
         EepromRegisterArray verified_registers{};
         err = read_eeprom_registers_locked(active_id, &verified_registers);
         if (err == ESP_OK) {
             result->registers = verified_registers;
-            get_eeprom_register_value(verified_registers, SMS_STS_BAUD_RATE,
-                                      &result->baud_rate_code);
             if (get_eeprom_register_value(verified_registers, SMS_STS_MODE,
                                           &detected_servos[servo_index].mode)) {
                 detected_servos[servo_index].mode_valid = true;
@@ -1868,17 +1833,8 @@ esp_err_t update_configuration(uint8_t servo_id,
         }
     }
 
-    const bool rescan_required = result->identity_changed;
     xSemaphoreGive(bus_mutex);
-
-    if (rescan_required) {
-        const esp_err_t rescan_err = request_rescan();
-        if (rescan_err != ESP_OK && operation_err == ESP_OK) {
-            operation_err = rescan_err;
-        }
-    } else {
-        publish_telemetry_update();
-    }
+    publish_telemetry_update();
 
     if (operation_err != ESP_OK) {
         ESP_LOGE(TAG, "Servo %u configuration update failed: %s",

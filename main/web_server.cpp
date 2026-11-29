@@ -787,10 +787,8 @@ static esp_err_t send_servo_configuration_response(
     }
     if (!cJSON_AddBoolToObject(response, "ok", succeeded) ||
         !cJSON_AddNumberToObject(response, "servo_id", result.servo_id) ||
-        !cJSON_AddNumberToObject(response, "baud_rate_code", result.baud_rate_code) ||
         !cJSON_AddNumberToObject(response, "changed_field_count",
                                  static_cast<double>(result.changed_field_count)) ||
-        !cJSON_AddBoolToObject(response, "identity_changed", result.identity_changed) ||
         (message && !cJSON_AddStringToObject(response, "error", message)) ||
         ((succeeded || result.changed_field_count > 0) &&
          !add_eeprom_register_array(response, result.registers))) {
@@ -827,17 +825,13 @@ static esp_err_t servo_configuration_handler(httpd_req_t *request)
         return get_optional_uint(root, key, maximum, set, field_value);
     };
 
-    if (!read_field("id", servo::MAX_ID, &update.set_id, &value)) {
+    // ID and baud rate are changed through /api/servos/setup/apply only.
+    if (cJSON_GetObjectItemCaseSensitive(root, "id") ||
+        cJSON_GetObjectItemCaseSensitive(root, "baud_rate_code")) {
         cJSON_Delete(root);
-        return send_api_error(request, "400 Bad Request", "Servo ID must be between 0 and 253");
+        return send_api_error(request, "400 Bad Request",
+                              "Change the ID and baud rate with the servo setup helper");
     }
-    update.id = static_cast<uint8_t>(value);
-    if (!read_field("baud_rate_code", servo::SERVO_EEPROM_BAUD_RATE_COUNT - 1,
-                    &update.set_baud_rate, &value)) {
-        cJSON_Delete(root);
-        return send_api_error(request, "400 Bad Request", "Unsupported servo baud rate code");
-    }
-    update.baud_rate_code = static_cast<uint8_t>(value);
     if (!read_field("min_angle_limit", 4095, &update.set_min_angle_limit, &value)) {
         cJSON_Delete(root);
         return send_api_error(request, "400 Bad Request", "Minimum angle limit must be 0 to 4095");
@@ -902,11 +896,9 @@ static esp_err_t servo_configuration_handler(httpd_req_t *request)
             request, result, false, "Servo is no longer detected", "404 Not Found");
     }
     if (err == ESP_ERR_INVALID_STATE) {
-        const char *message = update.set_id || update.set_baud_rate
-            ? "ID and baud changes require exactly one stationary detected servo"
-            : "Servo must be stationary before EEPROM settings can be changed";
         return send_servo_configuration_response(
-            request, result, false, message, "409 Conflict");
+            request, result, false,
+            "Servo must be stationary before EEPROM settings can be changed", "409 Conflict");
     }
     return send_servo_configuration_response(
         request, result, false, "Unable to update servo EEPROM configuration",
