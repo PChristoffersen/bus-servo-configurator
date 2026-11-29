@@ -2,13 +2,14 @@
   import MaterialIcon from "./MaterialIcon.svelte";
   import ServoConfigurationView from "./ServoConfigurationView.svelte";
   import RawRegisterView from "./RawRegisterView.svelte";
+  import ServoHistoryView from "./ServoHistoryView.svelte";
   import type { ConnectionState, RegisterValue, ServoTelemetry } from "../lib/device-types";
 
   export let servoId: number;
   export let servo: ServoTelemetry | undefined;
   export let onServoIdChange: (servoId: number) => void;
-  export let detailView: "telemetry" | "registers";
-  export let onDetailViewChange: (view: "telemetry" | "registers") => void;
+  export let detailView: "telemetry" | "registers" | "history";
+  export let onDetailViewChange: (view: "telemetry" | "registers" | "history") => void;
   export let onBack: () => void;
   export let connection: ConnectionState;
   export let eepromRegisters: RegisterValue[] | null;
@@ -46,6 +47,14 @@
     >
       Raw registers
     </button>
+    <button
+      class:active={detailView === "history"}
+      type="button"
+      aria-pressed={detailView === "history"}
+      onclick={() => onDetailViewChange("history")}
+    >
+      History
+    </button>
   </div>
 
   {#if detailView === "telemetry"}
@@ -60,6 +69,8 @@
       {onRefreshEeprom}
       {onServoIdChange}
     />
+  {:else if detailView === "history"}
+    <ServoHistoryView {servoId} />
   {:else if servo}
     <RawRegisterView
       {servo}

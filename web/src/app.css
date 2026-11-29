@@ -882,3 +882,33 @@ h2 {
     scroll-behavior: auto !important;
   }
 }
+.servo-card-sparklines { display: grid; gap: 8px; margin-top: 12px; border-top: 1px dashed var(--rule); padding-top: 10px; }
+.servo-card-sparkline { display: flex; align-items: center; gap: 10px; }
+.servo-card-sparkline > span { flex: none; width: 56px; color: var(--muted); font-size: 10px; }
+.history-sparkline { position: relative; flex: 1; min-width: 0; height: 28px; }
+.history-sparkline svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.history-sparkline path,
+.history-chart path { fill: none; stroke: var(--ink); stroke-width: 1.5px; stroke-linecap: round; stroke-linejoin: round; }
+
+.servo-history { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; min-width: 0; }
+.servo-history-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; }
+.servo-history-toolbar .reading-note { margin: 0; }
+.servo-history-charts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.history-chart { position: relative; margin: 0; border: 1px solid var(--rule); padding: 12px 14px 10px; background: rgba(255, 255, 255, 0.28); }
+.history-chart figcaption { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 10px; color: var(--muted); font-size: 11px; }
+.history-chart figcaption strong { color: var(--ink); font-size: 14px; font-variant-numeric: tabular-nums; }
+.history-chart-plot { display: flex; gap: 8px; height: 120px; }
+.history-chart-area { position: relative; flex: 1; min-width: 0; height: 100%; }
+.history-chart-area svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.history-chart-plot line { stroke: var(--rule); stroke-width: 1px; }
+.history-chart-y { display: flex; flex: none; flex-direction: column; justify-content: space-between; width: 64px; color: var(--muted); font-size: 10px; text-align: right; font-variant-numeric: tabular-nums; }
+.history-chart-x { display: flex; justify-content: space-between; margin: 6px 0 0 72px; color: var(--muted); font-size: 10px; }
+.history-chart-empty { position: absolute; inset: 40px 0 auto; margin: 0; color: var(--muted); font-size: 12px; text-align: center; }
+
+.history-hover-area { cursor: crosshair; touch-action: pan-y; }
+.history-hover { position: absolute; inset: 0; pointer-events: none; }
+.history-hover-line { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--clay); opacity: 0.6; }
+.history-hover-dot { position: absolute; width: 7px; height: 7px; margin: -4px 0 0 -4px; border: 1.5px solid var(--clay); border-radius: 50%; background: #fff; }
+.history-hover-label { position: absolute; bottom: calc(100% + 4px); z-index: 2; margin-left: 6px; padding: 3px 6px; background: var(--ink); color: #f4f6ef; font-size: 10px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.history-hover-label.flip { transform: translateX(calc(-100% - 12px)); }
+.history-hover-label strong { color: var(--acid); font-weight: 600; }

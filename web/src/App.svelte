@@ -7,6 +7,7 @@
   import ServosView from "./components/ServosView.svelte";
   import SettingsView from "./components/SettingsView.svelte";
   import StatusView from "./components/StatusView.svelte";
+  import { appendLiveSamples, loadBoardHistory } from "./lib/telemetry-history";
   import type {
     BusMode,
     ConnectionState,
@@ -18,7 +19,7 @@
     StatusMessage
   } from "./lib/device-types";
 
-  type ServoDetailViewMode = "telemetry" | "registers";
+  type ServoDetailViewMode = "telemetry" | "registers" | "history";
   type Route = {
     view: DeviceView;
     servoId: number | null;
@@ -50,12 +51,13 @@
       return { view: "servos", servoId: null, servoDetailView: "telemetry", path: "/servos" };
     }
 
-    const servoMatch = pathname.match(/^\/servos\/(\d+)(?:\/(registers))?\/?$/);
+    const servoMatch = pathname.match(/^\/servos\/(\d+)(?:\/(registers|history))?\/?$/);
     if (servoMatch) {
       const servoId = Number(servoMatch[1]);
       if (Number.isInteger(servoId) && servoId >= 0 && servoId <= 253) {
-        const servoDetailView = servoMatch[2] === "registers" ? "registers" : "telemetry";
-        const detailPath = servoDetailView === "registers" ? "/registers" : "";
+        const servoDetailView: ServoDetailViewMode =
+          servoMatch[2] === "registers" || servoMatch[2] === "history" ? servoMatch[2] : "telemetry";
+        const detailPath = servoDetailView === "telemetry" ? "" : `/${servoDetailView}`;
         return {
           view: "servos",
           servoId,
@@ -155,9 +157,9 @@
   }
 
   function openServoDetailView(servoId: number, detailView: ServoDetailViewMode) {
-    const path = detailView === "registers"
-      ? `/servos/${servoId}/registers`
-      : `/servos/${servoId}`;
+    const path = detailView === "telemetry"
+      ? `/servos/${servoId}`
+      : `/servos/${servoId}/${detailView}`;
     if (window.location.pathname !== path) {
       window.history.pushState(null, "", path);
     }
@@ -165,9 +167,9 @@
   }
 
   function updateSelectedServoId(servoId: number) {
-    const path = selectedServoDetailView === "registers"
-      ? `/servos/${servoId}/registers`
-      : `/servos/${servoId}`;
+    const path = selectedServoDetailView === "telemetry"
+      ? `/servos/${servoId}`
+      : `/servos/${servoId}/${selectedServoDetailView}`;
     window.history.replaceState(null, "", path);
     setView("servos", servoId, selectedServoDetailView);
   }
@@ -323,6 +325,7 @@
       currentSocket.addEventListener("open", () => {
         connection = "Online";
         requestStatus();
+        loadBoardHistory().catch((error: unknown) => console.warn("Telemetry history unavailable", error));
         sendPing();
         pingTimer = window.setInterval(sendPing, 2000);
       });
@@ -367,6 +370,7 @@
           busUtilizationPercent = message.bus_utilization_percent;
           setBusMode(message.bus_mode ?? "normal");
           servos = message.servos;
+          appendLiveSamples(message.uptime_ms, message.servos);
         } catch {
           connection = "Invalid response";
         }

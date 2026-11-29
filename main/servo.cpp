@@ -20,6 +20,7 @@
 #include <SMS_STS_Ex.h>
 
 #include "board.h"
+#include "telemetry_history.h"
 
 namespace servo {
 
@@ -427,6 +428,48 @@ static void poll_telemetry(void)
 
 static void process_sniffed_packets(uint32_t duration_ms);
 
+static int16_t history_value(int32_t value, bool fresh)
+{
+    if (!fresh) {
+        return telemetry_history::MISSING;
+    }
+    return static_cast<int16_t>(std::clamp<int32_t>(value, -INT16_MAX, INT16_MAX));
+}
+
+/* Record one history row per sample interval. Only values refreshed since the
+ * previous row are recorded; in passthrough/snoop that depends on what the
+ * other controller reads. */
+static void record_history_sample(void)
+{
+    static uint32_t last_sample_ms = 0;
+    const uint32_t now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000);
+    if (last_sample_ms != 0 && now_ms - last_sample_ms < telemetry_history::SAMPLE_INTERVAL_MS) {
+        return;
+    }
+    last_sample_ms = now_ms;
+    constexpr uint32_t max_age_ms = telemetry_history::SAMPLE_INTERVAL_MS + 500;
+
+    std::array<telemetry_history::Sample, MAX_DETECTED_SERVOS> samples{};
+    xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    const size_t count = std::min(detected_servo_count, telemetry_history::MAX_SERVOS);
+    for (size_t i = 0; i < count; i++) {
+        const ServoState &state = detected_servos[i];
+        const auto fresh = [&](SniffedField field) {
+            if (!state.sniffed) {
+                return state.telemetry_valid &&
+                       now_ms - static_cast<uint32_t>(state.telemetry_updated_at_ms) <= 2 * max_age_ms;
+            }
+            return (state.sniffed_fields & (1U << field)) != 0 &&
+                   now_ms - state.sniffed_field_at_ms[field] <= max_age_ms;
+        };
+        samples[i] = {state.id, history_value(state.position, fresh(SNIFFED_POSITION)),
+                      history_value(state.load, fresh(SNIFFED_LOAD)),
+                      history_value(state.current, fresh(SNIFFED_CURRENT))};
+    }
+    xSemaphoreGive(bus_mutex);
+    telemetry_history::record(now_ms, samples.data(), count);
+}
+
 static void telemetry_task(void *)
 {
     xSemaphoreTake(bus_mutex, portMAX_DELAY);
@@ -446,6 +489,7 @@ static void telemetry_task(void *)
             // Bus polling is paused; servo state comes from sniffed PC traffic instead.
             process_sniffed_packets(PASSTHROUGH_METRICS_INTERVAL_MS);
             update_bus_metrics();
+            record_history_sample();
             publish_telemetry_update();
             continue;
         }
@@ -453,6 +497,7 @@ static void telemetry_task(void *)
         const TickType_t poll_started_at = xTaskGetTickCount();
         poll_telemetry();
         update_bus_metrics();
+        record_history_sample();
         publish_telemetry_update();
 
         const TickType_t interval_ticks = pdMS_TO_TICKS(next_telemetry_interval_ms());
@@ -849,6 +894,7 @@ esp_err_t init(bool start_claimed)
 
     bus_mutex = xSemaphoreCreateMutex();
     ESP_RETURN_ON_FALSE(bus_mutex, ESP_ERR_NO_MEM, TAG, "Failed to create bus mutex");
+    ESP_RETURN_ON_ERROR(telemetry_history::init(), TAG, "Telemetry history init failed");
     passthrough_events = xEventGroupCreate();
     ESP_RETURN_ON_FALSE(passthrough_events, ESP_ERR_NO_MEM, TAG,
                         "Failed to create passthrough event group");

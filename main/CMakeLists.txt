@@ -64,6 +64,7 @@ idf_component_register(
         "main.cpp"
         "servo.cpp"
         "status_led.cpp"
+        "telemetry_history.cpp"
         "web_server.cpp"
         "wifi.cpp"
     EMBED_TXTFILES

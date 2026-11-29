@@ -20,6 +20,7 @@
 #include "idle_manager.h"
 #include "bus_mode.h"
 #include "servo.h"
+#include "telemetry_history.h"
 #include "wifi.h"
 
 namespace web_server {
@@ -1075,6 +1076,25 @@ static esp_err_t setup_apply_handler(httpd_req_t *request)
     return send_setup_servo(request, info);
 }
 
+static esp_err_t send_history_chunk(void *context, const uint8_t *data, size_t length)
+{
+    return httpd_resp_send_chunk(static_cast<httpd_req_t *>(context),
+                                 reinterpret_cast<const char *>(data), length);
+}
+
+static esp_err_t history_handler(httpd_req_t *request)
+{
+    httpd_resp_set_type(request, "application/octet-stream");
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    const uint32_t now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000);
+    const esp_err_t err = telemetry_history::stream(now_ms, send_history_chunk, request);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Sending telemetry history failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    return httpd_resp_send_chunk(request, nullptr, 0);
+}
+
 static esp_err_t servo_torque_off_all_handler(httpd_req_t *request)
 {
     const esp_err_t err = servo::disable_all_torque();
@@ -1479,7 +1499,7 @@ static esp_err_t websocket_handler(httpd_req_t *request)
 esp_err_t start(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 24;
+    config.max_uri_handlers = 25;
     // Status payloads copy the full servo state array onto the handler stack.
     config.stack_size = 8192;
     config.max_open_sockets = MAX_OPEN_SOCKETS;
@@ -1644,6 +1664,18 @@ esp_err_t start(void)
     err = httpd_register_uri_handler(server, &servo_torque_uri);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Servo torque route registration failed: %s", esp_err_to_name(err));
+        httpd_stop(server);
+        server = nullptr;
+        return err;
+    }
+
+    httpd_uri_t history_uri = {};
+    history_uri.uri = "/api/servos/history";
+    history_uri.method = HTTP_GET;
+    history_uri.handler = history_handler;
+    err = httpd_register_uri_handler(server, &history_uri);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "History route registration failed: %s", esp_err_to_name(err));
         httpd_stop(server);
         server = nullptr;
         return err;

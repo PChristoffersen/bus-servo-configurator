@@ -43,6 +43,16 @@ menu "Servo bus"
             Supported rates are 1000000, 500000, 250000, 128000, 115200,
             76800, 57600, 38400, 19200, 14400, 9600, and 4800.
 
+    config SERVO_HISTORY_BUDGET_KB
+        int "Telemetry history buffer (KB)"
+        range 2 64
+        default 16
+        help
+            Statically allocated RAM for the telemetry history (position, load
+            and current, one sample per second). The buffer is shared by all
+            detected servos: 16 KB holds about 17 minutes for 2 servos or
+            about 2 minutes for 24.
+
     config SERVO_TELEMETRY_IDLE_INTERVAL_MS
         int "Idle servo telemetry interval (ms)"
         range 20 60000

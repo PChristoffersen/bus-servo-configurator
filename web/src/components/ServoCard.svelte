@@ -1,6 +1,8 @@
 <script lang="ts">
   import MaterialIcon, { type MaterialIconName } from "./MaterialIcon.svelte";
   import ServoPositionGraphic from "./ServoPositionGraphic.svelte";
+  import HistoryChart from "./HistoryChart.svelte";
+  import { HISTORY_AXES, telemetryHistory } from "../lib/telemetry-history";
   import type { ConnectionState, ServoTelemetry, SniffedField } from "../lib/device-types";
 
   export let servo: ServoTelemetry;
@@ -49,6 +51,18 @@
       ? { label: "Stale", live: false }
       : { label: "Sniffed", live: true };
   }
+
+  const SPARKLINE_WINDOW_MS = 60_000;
+  $: history = $telemetryHistory.servos.get(servo.id);
+  $: historyEndMs = $telemetryHistory.nowMs;
+  /* The Status page shows all recorded values; the compact Servos page only position. */
+  $: sparklineFields = [
+    { key: "position" as const, label: "Position", format: (value: number) => String(value) },
+    ...(compactTelemetry ? [] : [
+      { key: "load" as const, label: "Load", format: (value: number) => `${(value / 10).toFixed(1)} %` },
+      { key: "current" as const, label: "Current", format: (value: number) => `${(value * 6.5).toFixed(0)} mA` }
+    ])
+  ];
 
   $: positionState = fieldState(servo, "position");
   $: speedState = fieldState(servo, "speed");
@@ -451,6 +465,23 @@
         />
       </div>
     {/if}
+  </div>
+  <div class="servo-card-sparklines">
+    {#each sparklineFields as field (field.key)}
+      <div class="servo-card-sparkline">
+        <span>{field.label}</span>
+        <HistoryChart
+          sparkline={true}
+          label={`Servo ${servo.id} ${field.label.toLowerCase()}, last 60 seconds`}
+          times={history?.t ?? []}
+          values={history?.[field.key] ?? []}
+          startMs={historyEndMs - SPARKLINE_WINDOW_MS}
+          endMs={historyEndMs}
+          format={field.format}
+          {...HISTORY_AXES[field.key]}
+        />
+      </div>
+    {/each}
   </div>
 
   {#if showControls}
