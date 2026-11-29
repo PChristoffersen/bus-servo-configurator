@@ -16,6 +16,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
+#include "console.h"
 #include "display.h"
 #include "status_led.h"
 
@@ -578,7 +579,8 @@ static esp_err_t register_commands(void)
 
 esp_err_t init(void)
 {
-    ESP_RETURN_ON_ERROR(register_commands(), TAG, "Wi-Fi command registration failed");
+    ESP_RETURN_ON_ERROR(console::add_commands(register_commands), TAG,
+                        "Wi-Fi command registration failed");
     const esp_err_t err = init_wifi();
     if (err == ESP_ERR_NVS_NOT_FOUND) {
         ESP_LOGW(TAG, "Wi-Fi settings are incomplete; Wi-Fi is disabled until configured from the console");

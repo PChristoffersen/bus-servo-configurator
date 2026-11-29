@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <atomic>
 #include <inttypes.h>
+#include <stdio.h>
 #include <string.h>
 #include <sdkconfig.h>
 #include <esp_check.h>
+#include <esp_console.h>
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
@@ -136,19 +138,24 @@ static esp_err_t enter_locked(Mode mode)
     }
 }
 
-static esp_err_t leave_locked(Mode mode)
+/* With keep_claim the bus stays claimed for the next passthrough/snoop session;
+ * releasing it would let the controller scan and poll in between. */
+static esp_err_t leave_locked(Mode mode, bool keep_claim)
 {
     if (mode == Mode::Normal) {
         return ESP_OK;
     }
     if (!mode_entered) {
         // Saved mode not restored yet: only the boot-time bus claim exists.
-        ESP_RETURN_ON_ERROR(servo::release_bus(), TAG, "Cannot release servo bus");
+        if (!keep_claim) {
+            ESP_RETURN_ON_ERROR(servo::release_bus(), TAG, "Cannot release servo bus");
+        }
         mode_entered = true;
         return ESP_OK;
     }
     // Forwarding must stop before the console UART driver is released.
-    ESP_RETURN_ON_ERROR(servo::release_bus(), TAG, "Cannot release servo bus");
+    ESP_RETURN_ON_ERROR(keep_claim ? servo::stop_bus_tasks() : servo::release_bus(), TAG,
+                        "Cannot stop servo bus tasks");
     if (mode == Mode::Passthrough) {
         ESP_RETURN_ON_ERROR(console::exit_passthrough(), TAG, "Console restore failed");
     }
@@ -163,21 +170,62 @@ static esp_err_t set_mode_locked(Mode mode)
         return ESP_OK;
     }
 
-    esp_err_t err = leave_locked(previous);
+    esp_err_t err = leave_locked(previous, mode != Mode::Normal);
     if (err != ESP_OK) {
         return err;
-    }
-    if (previous != Mode::Normal) {
-        apply_mode(Mode::Normal);
     }
 
     err = enter_locked(mode);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Entering %s mode failed: %s", mode_name(mode), esp_err_to_name(err));
+        // The enter_* helpers release the bus on failure; fall back to normal.
+        if (servo::is_bus_claimed()) {
+            servo::release_bus();
+        }
+        apply_mode(Mode::Normal);
         return err;
     }
     apply_mode(mode);
     return ESP_OK;
+}
+
+static int bus_mode_command(int argc, char **argv)
+{
+    if (argc == 1) {
+        printf("Bus mode: %s\n", mode_name(get_mode()));
+        return 0;
+    }
+    Mode mode = Mode::Normal;
+    if (argc != 2 || !parse_mode(argv[1], &mode)) {
+        printf("Usage: bus_mode [normal|snoop]\n");
+        return 1;
+    }
+    // Passthrough stops this console, which cannot be done from its own task.
+    if (mode == Mode::Passthrough) {
+        printf("Passthrough stops the console; select it from the web UI Mode page\n");
+        return 1;
+    }
+    const esp_err_t err = set_mode(mode);
+    if (err != ESP_OK) {
+        printf("Failed to set bus mode: %s\n", esp_err_to_name(err));
+        return 1;
+    }
+    printf("Bus mode: %s\n", mode_name(get_mode()));
+    return 0;
+}
+
+static esp_err_t register_console_commands(void)
+{
+    constexpr esp_console_cmd_t cmd = {
+        .command = "bus_mode",
+        .help = "Show the servo bus mode, or switch between normal and snoop",
+        .hint = "[normal|snoop]",
+        .func = &bus_mode_command,
+        .argtable = nullptr,
+        .func_w_context = nullptr,
+        .context = nullptr,
+    };
+    return esp_console_cmd_register(&cmd);
 }
 
 /* --------------------------------------------------------------------------------
@@ -194,7 +242,7 @@ esp_err_t init(void)
     current_mode = saved;
     mode_entered = saved == Mode::Normal;
     update_indicators(saved);
-    return ESP_OK;
+    return console::add_commands(register_console_commands);
 }
 
 Mode saved_mode(void)
@@ -241,6 +289,18 @@ esp_err_t set_mode(Mode mode)
 Mode get_mode(void)
 {
     return current_mode;
+}
+
+esp_err_t cycle_mode(void)
+{
+    ESP_RETURN_ON_FALSE(mutex, ESP_ERR_INVALID_STATE, TAG, "Bus mode not initialized");
+    xSemaphoreTake(mutex, portMAX_DELAY);
+    const Mode next = current_mode == Mode::Normal ? Mode::Passthrough
+                    : current_mode == Mode::Passthrough ? Mode::Snoop
+                    : Mode::Normal;
+    const esp_err_t err = set_mode_locked(next);
+    xSemaphoreGive(mutex);
+    return err;
 }
 
 const char *mode_name(Mode mode)

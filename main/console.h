@@ -4,6 +4,12 @@
 
 namespace console {
 
+using CommandRegistrar = esp_err_t (*)(void);
+
+/* Register a module's console commands. Registrars run on every console start,
+ * because restarting the REPL after passthrough clears all commands. */
+esp_err_t add_commands(CommandRegistrar registrar);
+
 esp_err_t init(void);
 
 esp_err_t start(void);

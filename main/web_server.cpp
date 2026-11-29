@@ -123,6 +123,7 @@ static bool add_servo_state(cJSON *array, const servo::ServoState &state)
         !cJSON_AddNumberToObject(item, "temperature", state.temperature) ||
         !cJSON_AddBoolToObject(item, "torque_enabled", state.torque_enabled) ||
         !cJSON_AddBoolToObject(item, "moving", state.moving) ||
+        !cJSON_AddNumberToObject(item, "status_flags", state.status_flags) ||
         !cJSON_AddBoolToObject(item, "telemetry_valid", state.telemetry_valid) ||
         !cJSON_AddNumberToObject(item, "telemetry_updated_at_ms",
                                  static_cast<double>(state.telemetry_updated_at_ms)) ||
@@ -959,6 +960,16 @@ static esp_err_t servo_torque_handler(httpd_req_t *request)
     return send_servo_command_success(request);
 }
 
+static esp_err_t servo_torque_off_all_handler(httpd_req_t *request)
+{
+    const esp_err_t err = servo::disable_all_torque();
+    if (err != ESP_OK) {
+        return send_servo_command_error(request, err, "503 Service Unavailable",
+                                        "Servo bus is not ready");
+    }
+    return send_servo_command_success(request);
+}
+
 static esp_err_t servo_position_handler(httpd_req_t *request)
 {
     cJSON *root = nullptr;
@@ -1236,7 +1247,7 @@ static esp_err_t websocket_handler(httpd_req_t *request)
 esp_err_t start(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 18;
+    config.max_uri_handlers = 20;
     // Status payloads copy the full servo state array onto the handler stack.
     config.stack_size = 8192;
     config.max_open_sockets = MAX_OPEN_SOCKETS;
@@ -1401,6 +1412,18 @@ esp_err_t start(void)
     err = httpd_register_uri_handler(server, &servo_torque_uri);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Servo torque route registration failed: %s", esp_err_to_name(err));
+        httpd_stop(server);
+        server = nullptr;
+        return err;
+    }
+
+    httpd_uri_t servo_torque_off_all_uri = {};
+    servo_torque_off_all_uri.uri = "/api/servos/torque_off_all";
+    servo_torque_off_all_uri.method = HTTP_POST;
+    servo_torque_off_all_uri.handler = servo_torque_off_all_handler;
+    err = httpd_register_uri_handler(server, &servo_torque_off_all_uri);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Torque off route registration failed: %s", esp_err_to_name(err));
         httpd_stop(server);
         server = nullptr;
         return err;

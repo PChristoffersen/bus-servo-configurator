@@ -4,7 +4,7 @@ export type BusMode = "normal" | "passthrough" | "snoop";
 
 export type SniffedField =
   "torque_enabled" | "position" | "speed" | "load" |
-  "voltage" | "temperature" | "moving" | "current";
+  "voltage" | "temperature" | "moving" | "current" | "status";
 
 export type ServoTelemetry = {
   id: number;
@@ -24,6 +24,8 @@ export type ServoTelemetry = {
   telemetry_valid: boolean;
   telemetry_updated_at_ms: number;
   ram_registers_hex: string;
+  /* Servo status register bits (Feetech register 65); also the error byte of every reply. */
+  status_flags?: number;
   /* Present in passthrough/snoop mode: values come only from replies to another controller's queries. */
   sniffed?: boolean;
   last_seen_age_ms?: number;

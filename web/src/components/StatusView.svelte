@@ -1,5 +1,6 @@
 <script lang="ts">
   import ServoCard from "./ServoCard.svelte";
+  import TorqueOffButton from "./TorqueOffButton.svelte";
   import type { BusMode, ConnectionState, ServoTelemetry } from "../lib/device-types";
 
   export let busRxBytesPerSecond: number | null;
@@ -31,19 +32,15 @@
     </div>
     <div class="servo-list-actions">
       <span>{servos.length} detected</span>
-      <button class="text-button" type="button" on:click={onRescan} disabled={connection !== "Online" || busMode !== "normal"}>
-        Rescan bus
-      </button>
+      {#if busMode === "normal"}
+        <TorqueOffButton disabled={connection !== "Online"} />
+        <button class="text-button" type="button" on:click={onRescan} disabled={connection !== "Online"}>
+          Rescan bus
+        </button>
+      {/if}
     </div>
   </div>
 
-  {#if busMode !== "normal"}
-    <p class="servo-empty mode-note">
-      {busMode === "snoop" ? "Snoop mode: listening to another controller on the bus." : "Servo passthrough is active."}
-      Values are read from that controller's own queries and are only as fresh as its polling;
-      values not refreshed for 10 seconds are dimmed.
-    </p>
-  {/if}
   {#if servos.length === 0}
     <p class="servo-empty">
       {busMode !== "normal"

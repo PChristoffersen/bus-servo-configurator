@@ -50,12 +50,13 @@ enum SniffedField : uint8_t {
     SNIFFED_TEMPERATURE,
     SNIFFED_MOVING,
     SNIFFED_CURRENT,
+    SNIFFED_STATUS,
     SNIFFED_FIELD_COUNT,
 };
 
 inline constexpr const char *SNIFFED_FIELD_NAMES[SNIFFED_FIELD_COUNT] {
     "torque_enabled", "position", "speed", "load",
-    "voltage", "temperature", "moving", "current",
+    "voltage", "temperature", "moving", "current", "status",
 };
 
 struct ServoState {
@@ -73,12 +74,13 @@ struct ServoState {
     uint8_t temperature;
     bool torque_enabled;
     bool moving;
+    uint8_t status_flags;  // Servo status register (SMS_STS_STATUS_* error bits)
     bool telemetry_valid;
     uint64_t telemetry_updated_at_ms;
     std::array<uint8_t, RAM_REGISTER_COUNT> ram_registers;
     /* Passthrough/snoop: values come only from replies to another controller's queries. */
     bool sniffed;
-    uint8_t sniffed_fields;  // Bitmask of SniffedField values seen
+    uint16_t sniffed_fields;  // Bitmask of SniffedField values seen
     uint32_t sniffed_seen_at_ms;  // Last valid reply, 0 if none yet
     std::array<uint32_t, SNIFFED_FIELD_COUNT> sniffed_field_at_ms;
 };
@@ -144,6 +146,8 @@ esp_err_t init(bool start_claimed = false);
 esp_err_t scan(uint8_t first_id = MIN_ID, uint8_t last_id = MAX_ID);
 esp_err_t get_states(ServoStateArray &states, size_t *count);
 esp_err_t set_torque_enabled(uint8_t servo_id, bool enabled);
+/* Broadcast torque disable to every servo on the bus, detected or not. */
+esp_err_t disable_all_torque(void);
 esp_err_t write_position(uint8_t servo_id, uint16_t position, uint16_t speed,
                          uint8_t acceleration);
 esp_err_t write_motor_speed(uint8_t servo_id, int16_t speed);
@@ -173,6 +177,9 @@ esp_err_t start_passthrough_forwarding(uart_port_t host_port);
 /* Listen to the servo bus without ever transmitting. Requires a claimed bus.
  * Observed traffic feeds the bus metrics and sniffed servo states. */
 esp_err_t start_snooping(void);
+/* Stop forwarding or snooping but keep the bus claimed, so another
+ * passthrough/snoop session can start without any bus traffic in between. */
+esp_err_t stop_bus_tasks(void);
 /* Stop forwarding or snooping, release the bus and request a rescan. */
 esp_err_t release_bus(void);
 bool is_bus_claimed(void);

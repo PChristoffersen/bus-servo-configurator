@@ -94,6 +94,7 @@ static uint64_t passthrough_rx_byte_count = 0;
 static uint64_t passthrough_tx_byte_count = 0;
 
 static constexpr UBaseType_t SNIFF_QUEUE_LENGTH = 32;
+static constexpr uint8_t SERVO_BROADCAST_ID = 0xFE;
 static QueueHandle_t sniff_queue = nullptr;
 
  /* --------------------------------------------------------------------------------
@@ -335,6 +336,7 @@ static void decode_ram_registers(ServoState *state)
     state->voltage = ram[SMS_STS_PRESENT_VOLTAGE - SERVO_STATUS_START_ADDRESS];
     state->temperature = ram[SMS_STS_PRESENT_TEMPERATURE - SERVO_STATUS_START_ADDRESS];
     state->moving = ram[SMS_STS_MOVING - SERVO_STATUS_START_ADDRESS] != 0;
+    state->status_flags = ram[SMS_STS_SERVO_STATUS - SERVO_STATUS_START_ADDRESS];
     state->current = decode_status_word(ram, SMS_STS_PRESENT_CURRENT_L,
                                         SMS_STS_CURRENT_SIGN_BIT);
 }
@@ -504,6 +506,7 @@ static constexpr SniffFieldRange SNIFFED_FIELD_RANGES[SNIFFED_FIELD_COUNT] {
     {SMS_STS_PRESENT_TEMPERATURE, 1},
     {SMS_STS_MOVING, 1},
     {SMS_STS_PRESENT_CURRENT_L, 2},
+    {SMS_STS_SERVO_STATUS, 1},
 };
 
 // Only used by the telemetry task, which consumes the sniff queue in order.
@@ -562,7 +565,7 @@ static void apply_sniffed_registers_locked(ServoState *state, uint8_t address,
     bool telemetry_changed = false;
     for (size_t field = 0; field < SNIFFED_FIELD_COUNT; field++) {
         if (covers(SNIFFED_FIELD_RANGES[field].address, SNIFFED_FIELD_RANGES[field].size)) {
-            state->sniffed_fields |= static_cast<uint8_t>(1U << field);
+            state->sniffed_fields |= static_cast<uint16_t>(1U << field);
             state->sniffed_field_at_ms[field] = at_ms;
             telemetry_changed = true;
         }
@@ -597,6 +600,11 @@ static void handle_sniffed_reply(const SniffPacket &item)
                 apply_sniffed_registers_locked(state, match.Address, match.Data, match.Length,
                                                item.at_ms);
             }
+            // Every reply carries the servo status bits in its error byte.
+            state->status_flags = item.packet.Code;
+            state->ram_registers[SMS_STS_SERVO_STATUS - RAM_REGISTER_START_ADDRESS] = item.packet.Code;
+            state->sniffed_fields |= static_cast<uint16_t>(1U << SNIFFED_STATUS);
+            state->sniffed_field_at_ms[SNIFFED_STATUS] = item.at_ms;
         }
     }
     xSemaphoreGive(bus_mutex);
@@ -1133,6 +1141,28 @@ esp_err_t set_torque_enabled(uint8_t servo_id, bool enabled)
     detected_servos[state_index].torque_enabled = enabled;
     xSemaphoreGive(bus_mutex);
 
+    publish_telemetry_update();
+    request_telemetry_poll();
+    return ESP_OK;
+}
+
+esp_err_t disable_all_torque(void)
+{
+    ESP_RETURN_ON_FALSE(bus_mutex, ESP_ERR_INVALID_STATE, TAG, "Servo bus not initialized");
+
+    xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    if (bus_claimed) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_NOT_ALLOWED;
+    }
+    // Servos never answer the broadcast ID, so the write cannot be acknowledged.
+    bus.EnableTorque(SERVO_BROADCAST_ID, 0);
+    for (size_t i = 0; i < detected_servo_count; i++) {
+        detected_servos[i].torque_enabled = false;
+    }
+    xSemaphoreGive(bus_mutex);
+
+    ESP_LOGW(TAG, "Torque disabled on all servos");
     publish_telemetry_update();
     request_telemetry_poll();
     return ESP_OK;
@@ -1748,6 +1778,25 @@ esp_err_t start_snooping(void)
         passthrough_running_tasks |= SNOOP_DONE;
     } else {
         err = ESP_ERR_NO_MEM;
+    }
+    xSemaphoreGive(bus_mutex);
+    return err;
+}
+
+esp_err_t stop_bus_tasks(void)
+{
+    ESP_RETURN_ON_FALSE(bus_mutex && passthrough_events, ESP_ERR_INVALID_STATE, TAG,
+                        "Servo bus not initialized");
+
+    xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    if (!bus_claimed) {
+        xSemaphoreGive(bus_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+    const esp_err_t err = stop_passthrough_tasks();
+    if (err == ESP_OK) {
+        uart_wait_tx_done(board::SERVO_UART_PORT, pdMS_TO_TICKS(PASSTHROUGH_STOP_TIMEOUT_MS));
+        uart_flush_input(board::SERVO_UART_PORT);
     }
     xSemaphoreGive(bus_mutex);
     return err;

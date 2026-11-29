@@ -267,7 +267,14 @@ h2 {
 
 .servo-list-heading .eyebrow { margin-bottom: 8px; color: #78856b; }
 .servo-list-heading h3 { margin: 0; font-size: 22px; font-weight: 550; }
-.servo-list-actions { display: flex; align-items: center; gap: 14px; color: var(--muted); font-size: 11px; }
+.servo-list-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; color: var(--muted); font-size: 11px; }
+.text-button.torque-off-button { display: inline-flex; align-items: center; gap: 7px; border-color: rgba(165, 65, 47, 0.45); color: #a5412f; }
+.torque-off-button .material-icon { font-size: 16px; }
+.text-button.torque-off-button:hover:not(:disabled) { border-color: #a5412f; background: rgba(165, 65, 47, 0.06); }
+.torque-off-error { color: #a5412f; }
+.servo-faults { display: flex; gap: 6px; margin: 6px 0 2px; padding: 0; list-style: none; color: #b3261e; font-size: 18px; }
+.servo-faults li { display: inline-flex; padding: 2px; border-radius: 4px; background: rgba(179, 38, 30, 0.1); }
+.servo-faults.stale { opacity: 0.45; }
 .servo-empty { margin: 0; color: var(--muted); font-size: 13px; }
 
 .servo-grid {

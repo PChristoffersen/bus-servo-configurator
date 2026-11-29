@@ -7,6 +7,7 @@
 #include <iot_button.h>
 
 #include "board.h"
+#include "bus_mode.h"
 #include "idle_manager.h"
 #include "wifi.h"
 
@@ -17,16 +18,31 @@ namespace button {
  * -------------------------------------------------------------------------------- */
 
 static constexpr char TAG[] = "button";
-static constexpr uint16_t LONG_PRESS_MS = 2000;
+static constexpr uint16_t WIFI_SWITCH_PRESS_MS = 2000;
+static constexpr uint32_t MODE_CYCLE_CLICKS = 3;
 static button_handle_t handle = nullptr;
 static TaskHandle_t action_task_handle = nullptr;
+
+enum Action : uint32_t {
+    ACTION_WIFI_SWITCH = 1U << 0,
+    ACTION_CYCLE_BUS_MODE = 1U << 1,
+};
 
 static void action_task(void *)
 {
     while (true) {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        const esp_err_t err = wifi::toggle_mode_and_restart();
-        ESP_LOGE(TAG, "Failed to switch Wi-Fi mode: %s", esp_err_to_name(err));
+        uint32_t actions = 0;
+        xTaskNotifyWait(0, UINT32_MAX, &actions, portMAX_DELAY);
+        if (actions & ACTION_CYCLE_BUS_MODE) {
+            const esp_err_t err = bus_mode::cycle_mode();
+            if (err != ESP_OK) {
+                ESP_LOGE(TAG, "Failed to change bus mode: %s", esp_err_to_name(err));
+            }
+        }
+        if (actions & ACTION_WIFI_SWITCH) {
+            const esp_err_t err = wifi::toggle_mode_and_restart();
+            ESP_LOGE(TAG, "Failed to switch Wi-Fi mode: %s", esp_err_to_name(err));
+        }
     }
 }
 
@@ -37,8 +53,12 @@ static void on_press_down(void *, void *)
 
 static void on_long_press(void *, void *)
 {
-    idle_manager::notify_activity();
-    xTaskNotifyGive(action_task_handle);
+    xTaskNotify(action_task_handle, ACTION_WIFI_SWITCH, eSetBits);
+}
+
+static void on_triple_click(void *, void *)
+{
+    xTaskNotify(action_task_handle, ACTION_CYCLE_BUS_MODE, eSetBits);
 }
 
 /* --------------------------------------------------------------------------------
@@ -51,7 +71,7 @@ esp_err_t init(void)
         return ESP_ERR_INVALID_STATE;
     }
 
-    if (xTaskCreate(action_task, "button_action", 3072, nullptr, 3, &action_task_handle) != pdPASS) {
+    if (xTaskCreate(action_task, "button_action", 4096, nullptr, 3, &action_task_handle) != pdPASS) {
         action_task_handle = nullptr;
         return ESP_ERR_NO_MEM;
     }
@@ -69,8 +89,15 @@ esp_err_t init(void)
     }
     if (err == ESP_OK) {
         button_event_args_t long_press_args = {};
-        long_press_args.long_press.press_time = LONG_PRESS_MS;
-        err = iot_button_register_cb(handle, BUTTON_LONG_PRESS_START, &long_press_args, on_long_press, nullptr);
+        long_press_args.long_press.press_time = WIFI_SWITCH_PRESS_MS;
+        err = iot_button_register_cb(handle, BUTTON_LONG_PRESS_START, &long_press_args,
+                                     on_long_press, nullptr);
+    }
+    if (err == ESP_OK) {
+        button_event_args_t click_args = {};
+        click_args.multiple_clicks.clicks = MODE_CYCLE_CLICKS;
+        err = iot_button_register_cb(handle, BUTTON_MULTIPLE_CLICK, &click_args,
+                                     on_triple_click, nullptr);
     }
     if (err != ESP_OK) {
         if (handle) {

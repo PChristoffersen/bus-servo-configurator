@@ -1,21 +1,38 @@
-<script lang="ts">
+<script lang="ts" context="module">
   import arrowBackIcon from "../assets/icons/material/arrow_back.svg?raw";
+  import batteryAlertIcon from "../assets/icons/material/battery_alert.svg?raw";
+  import deviceThermostatIcon from "../assets/icons/material/device_thermostat.svg?raw";
+  import electricBoltIcon from "../assets/icons/material/electric_bolt.svg?raw";
+  import frontHandIcon from "../assets/icons/material/front_hand.svg?raw";
   import refreshIcon from "../assets/icons/material/refresh.svg?raw";
+  import rotateRightIcon from "../assets/icons/material/rotate_right.svg?raw";
+  import sensorsOffIcon from "../assets/icons/material/sensors_off.svg?raw";
   import settingsIcon from "../assets/icons/material/settings.svg?raw";
   import stopCircleIcon from "../assets/icons/material/stop_circle.svg?raw";
+  import weightIcon from "../assets/icons/material/weight.svg?raw";
 
-  export let name: "arrow_back" | "refresh" | "settings" | "stop_circle";
+  const ICONS = {
+    arrow_back: arrowBackIcon,
+    battery_alert: batteryAlertIcon,
+    device_thermostat: deviceThermostatIcon,
+    electric_bolt: electricBoltIcon,
+    front_hand: frontHandIcon,
+    refresh: refreshIcon,
+    rotate_right: rotateRightIcon,
+    sensors_off: sensorsOffIcon,
+    settings: settingsIcon,
+    stop_circle: stopCircleIcon,
+    weight: weightIcon
+  };
 
-  $: icon = name === "arrow_back"
-    ? arrowBackIcon
-    : name === "settings"
-      ? settingsIcon
-      : name === "stop_circle"
-        ? stopCircleIcon
-        : refreshIcon;
+  export type MaterialIconName = keyof typeof ICONS;
 </script>
 
-<span class="material-icon" aria-hidden="true">{@html icon}</span>
+<script lang="ts">
+  export let name: MaterialIconName;
+</script>
+
+<span class="material-icon" aria-hidden="true">{@html ICONS[name]}</span>
 
 <style>
   .material-icon {

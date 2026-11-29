@@ -1,5 +1,5 @@
 <script lang="ts">
-  import MaterialIcon from "./MaterialIcon.svelte";
+  import MaterialIcon, { type MaterialIconName } from "./MaterialIcon.svelte";
   import ServoPositionGraphic from "./ServoPositionGraphic.svelte";
   import type { ConnectionState, ServoTelemetry, SniffedField } from "../lib/device-types";
 
@@ -25,6 +25,14 @@
   const MAX_PWM_SPEED = 1000;
   const MAX_STEP_COUNT = 32767;
   const SNIFF_STALE_MS = 10000;
+  const STATUS_FLAGS: { bit: number; label: string; icon: MaterialIconName }[] = [
+    { bit: 1, label: "Voltage out of range", icon: "battery_alert" },
+    { bit: 2, label: "Magnetic encoder error", icon: "sensors_off" },
+    { bit: 4, label: "Overheating", icon: "device_thermostat" },
+    { bit: 8, label: "Overcurrent", icon: "electric_bolt" },
+    { bit: 16, label: "Angle error", icon: "rotate_right" },
+    { bit: 32, label: "Overload", icon: "weight" }
+  ];
 
   type FieldState = "live" | "stale" | "none";
 
@@ -50,6 +58,10 @@
   $: temperatureState = fieldState(servo, "temperature");
   $: torqueState = fieldState(servo, "torque_enabled");
   $: movingState = fieldState(servo, "moving");
+  $: statusState = fieldState(servo, "status");
+  $: activeFlags = statusState === "none"
+    ? []
+    : STATUS_FLAGS.filter((flag) => ((servo.status_flags ?? 0) & flag.bit) !== 0);
   $: indicator = servo.sniffed
     ? sniffedIndicator(servo)
     : { label: servo.telemetry_valid ? "Live" : "No telemetry", live: servo.telemetry_valid };
@@ -389,6 +401,13 @@
           </span>
         {/if}
       </h4>
+      {#if activeFlags.length > 0}
+        <ul class="servo-faults" class:stale={statusState === "stale"} aria-label="Servo errors">
+          {#each activeFlags as flag (flag.bit)}
+            <li title={flag.label} aria-label={flag.label}><MaterialIcon name={flag.icon} /></li>
+          {/each}
+        </ul>
+      {/if}
       <p>{servo.model_valid ? `Model ${servo.model_h}.${servo.model_l}` : "Model unavailable"}</p>
     </div>
     <div class="servo-card-actions">

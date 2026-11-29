@@ -18,6 +18,16 @@
 #define SMS_STS_D_COEF 22
 #define SMS_STS_I_COEF 23
 
+//-------SRAM(read only)--------
+// Error flags, the same bits as the error byte of every reply
+#define SMS_STS_SERVO_STATUS 65
+#define SMS_STS_STATUS_VOLTAGE (1 << 0)
+#define SMS_STS_STATUS_SENSOR (1 << 1)
+#define SMS_STS_STATUS_TEMPERATURE (1 << 2)
+#define SMS_STS_STATUS_CURRENT (1 << 3)
+#define SMS_STS_STATUS_ANGLE (1 << 4)
+#define SMS_STS_STATUS_OVERLOAD (1 << 5)
+
 // Sign bit of sign-magnitude encoded feedback registers
 #define SMS_STS_POSITION_SIGN_BIT 15
 #define SMS_STS_SPEED_SIGN_BIT 15

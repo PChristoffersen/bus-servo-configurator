@@ -28,6 +28,9 @@ static constexpr int PASSTHROUGH_UART_BUFFER_SIZE = 1024;
 #define CONSOLE_MAX_COMMAND_LINE_LENGTH 256
 
 static esp_console_repl_t *repl = nullptr;
+static constexpr size_t MAX_COMMAND_REGISTRARS = 4;
+static CommandRegistrar command_registrars[MAX_COMMAND_REGISTRARS] = {};
+static size_t command_registrar_count = 0;
 
 
  /* --------------------------------------------------------------------------------
@@ -363,6 +366,15 @@ static esp_err_t register_commands(void)
  * Public
  * -------------------------------------------------------------------------------- */
 
+esp_err_t add_commands(CommandRegistrar registrar)
+{
+    ESP_RETURN_ON_FALSE(registrar, ESP_ERR_INVALID_ARG, TAG, "Command registrar is null");
+    ESP_RETURN_ON_FALSE(command_registrar_count < MAX_COMMAND_REGISTRARS, ESP_ERR_NO_MEM, TAG,
+                        "Too many command registrars");
+    command_registrars[command_registrar_count++] = registrar;
+    return ESP_OK;
+}
+
 esp_err_t init(void)
 {
     ESP_LOGI(TAG, "Console init");
@@ -374,6 +386,9 @@ esp_err_t init(void)
 
     ESP_RETURN_ON_ERROR(esp_console_register_help_command(), TAG, "Failed to register console help command");
     ESP_RETURN_ON_ERROR(register_commands(), TAG, "Console command registration failed");
+    for (size_t i = 0; i < command_registrar_count; i++) {
+        ESP_RETURN_ON_ERROR(command_registrars[i](), TAG, "Module command registration failed");
+    }
 
     esp_console_dev_uart_config_t hw_config = ESP_CONSOLE_DEV_UART_CONFIG_DEFAULT();
     return esp_console_new_repl_uart(&hw_config, &repl_config, &repl);

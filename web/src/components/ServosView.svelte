@@ -1,5 +1,6 @@
 <script lang="ts">
   import ServoCard from "./ServoCard.svelte";
+  import TorqueOffButton from "./TorqueOffButton.svelte";
   import type { ConnectionState, ServoTelemetry } from "../lib/device-types";
 
   export let servos: ServoTelemetry[];
@@ -16,6 +17,7 @@
     </div>
     <div class="servo-list-actions">
       <span>{servos.length} detected</span>
+      <TorqueOffButton disabled={connection !== "Online"} />
       <button class="text-button" type="button" onclick={onRescan} disabled={connection !== "Online"}>
         Rescan bus
       </button>

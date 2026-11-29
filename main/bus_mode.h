@@ -24,6 +24,8 @@ Mode saved_mode(void);
 esp_err_t restore_saved_mode(void);
 esp_err_t set_mode(Mode mode);
 Mode get_mode(void);
+/* Switch to the next mode: normal -> passthrough -> snoop -> normal. */
+esp_err_t cycle_mode(void);
 
 const char *mode_name(Mode mode);
 bool parse_mode(const char *name, Mode *mode);
