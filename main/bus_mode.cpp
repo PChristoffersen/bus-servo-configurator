@@ -13,6 +13,8 @@
 
 #include "board.h"
 #include "console.h"
+#include "display.h"
+#include "idle_manager.h"
 #include "servo.h"
 #include "status_led.h"
 
@@ -65,8 +67,16 @@ static void save_mode(Mode mode)
     }
 }
 
-static void update_led(Mode mode)
+static void update_indicators(Mode mode)
 {
+    // Wake the display and LEDs so the new mode is visible; no-op before idle_manager::init().
+    idle_manager::notify_activity();
+    static constexpr const char *DISPLAY_LABELS[] = {"NORMAL", "PASSTHROUGH", "SNOOP"};
+    const esp_err_t display_err = display::show_mode(DISPLAY_LABELS[static_cast<uint8_t>(mode)]);
+    if (display_err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to show mode on display: %s", esp_err_to_name(display_err));
+    }
+
     status_led::ModeLed led = status_led::ModeLed::Off;
     if (mode == Mode::Passthrough) led = status_led::ModeLed::Passthrough;
     if (mode == Mode::Snoop) led = status_led::ModeLed::Snoop;
@@ -79,7 +89,7 @@ static void update_led(Mode mode)
 static void apply_mode(Mode mode)
 {
     current_mode = mode;
-    update_led(mode);
+    update_indicators(mode);
     save_mode(mode);
 }
 
@@ -183,7 +193,7 @@ esp_err_t init(void)
     const Mode saved = load_saved_mode();
     current_mode = saved;
     mode_entered = saved == Mode::Normal;
-    update_led(saved);
+    update_indicators(saved);
     return ESP_OK;
 }
 
@@ -210,7 +220,7 @@ esp_err_t restore_saved_mode(void)
                 servo::release_bus();
             }
             current_mode = Mode::Normal;
-            update_led(Mode::Normal);
+            update_indicators(Mode::Normal);
         }
     }
     xSemaphoreGive(mutex);
@@ -231,16 +241,6 @@ esp_err_t set_mode(Mode mode)
 Mode get_mode(void)
 {
     return current_mode;
-}
-
-esp_err_t toggle_passthrough(void)
-{
-    ESP_RETURN_ON_FALSE(mutex, ESP_ERR_INVALID_STATE, TAG, "Bus mode not initialized");
-    xSemaphoreTake(mutex, portMAX_DELAY);
-    const esp_err_t err =
-        set_mode_locked(current_mode == Mode::Normal ? Mode::Passthrough : Mode::Normal);
-    xSemaphoreGive(mutex);
-    return err;
 }
 
 const char *mode_name(Mode mode)

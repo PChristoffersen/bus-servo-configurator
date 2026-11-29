@@ -27,31 +27,70 @@ static esp_err_t transfer_error = ESP_OK;
 static char current_status[64] = {};
 static char current_ssid[33] = {};
 static char current_address[16] = {};
+static char current_mode[16] = {};
+static bool current_access_point = false;
 static bool power_save_enabled = false;
 
  /* --------------------------------------------------------------------------------
  * Private
  * -------------------------------------------------------------------------------- */
 
+static constexpr int WIDTH = 128;
+static constexpr int SMALL_CHAR_WIDTH = 6;  // u8g2_font_6x10_tf is monospaced
+
+static void draw_mode_locked(void)
+{
+    if (current_mode[0] == '\0') {
+        return;
+    }
+    u8g2_SetFont(&screen, u8g2_font_helvB12_tr);
+    if (u8g2_GetStrWidth(&screen, current_mode) > WIDTH) {
+        u8g2_SetFont(&screen, u8g2_font_helvB10_tr);
+    }
+    u8g2_DrawStr(&screen, 0, 12, current_mode);
+}
+
+static void draw_truncated_locked(int x, int y, const char *text, int max_chars)
+{
+    if (max_chars <= 0 || text[0] == '\0') {
+        return;
+    }
+    char line[sizeof(current_ssid)] = {};
+    if (static_cast<int>(strlen(text)) <= max_chars) {
+        snprintf(line, sizeof(line), "%s", text);
+    } else {
+        snprintf(line, sizeof(line), "%.*s~", max_chars - 1, text);
+    }
+    u8g2_DrawStr(&screen, x, y, line);
+}
+
+static void draw_network_line_locked(int y)
+{
+    // SSID on the left, IP right-aligned.
+    constexpr int line_chars = WIDTH / SMALL_CHAR_WIDTH;
+    const char *address = current_address[0] != '\0' ? current_address : "no IP";
+    const int address_chars = static_cast<int>(strlen(address));
+    const int ssid_chars = static_cast<int>(strlen(current_ssid));
+    const bool both_fit = ssid_chars + 1 + address_chars <= line_chars;
+
+    if (current_access_point && !both_fit) {
+        draw_truncated_locked(0, y, current_ssid, line_chars);
+        return;
+    }
+    // In station mode the IP is needed to reach the web UI; shorten the SSID instead.
+    u8g2_DrawStr(&screen, WIDTH - address_chars * SMALL_CHAR_WIDTH, y, address);
+    draw_truncated_locked(0, y, current_ssid, line_chars - address_chars - 1);
+}
+
 static esp_err_t draw_status_locked(void)
 {
     transfer_error = ESP_OK;
     u8g2_ClearBuffer(&screen);
-    u8g2_SetFont(&screen, u8g2_font_5x7_tf);
-    u8g2_DrawStr(&screen, 0, 7, current_status);
-
-    char ssid_line[28] = {};
-    const char *ssid_suffix = strlen(current_ssid) > 14 ? "..." : "";
-    snprintf(ssid_line, sizeof(ssid_line), "SSID: %.14s%s", current_ssid, ssid_suffix);
-    u8g2_DrawStr(&screen, 0, 15, ssid_line);
-
-    char address_line[20] = {};
-    if (current_address[0] == '\0') {
-        snprintf(address_line, sizeof(address_line), "IP: <none>");
-    } else {
-        snprintf(address_line, sizeof(address_line), "IP: %s", current_address);
-    }
-    u8g2_DrawStr(&screen, 0, 23, address_line);
+    draw_mode_locked();
+    u8g2_SetFont(&screen, u8g2_font_6x10_tf);
+    // 7 px capitals with 2 px descenders: two lines fit below the mode label.
+    u8g2_DrawStr(&screen, 0, 21, current_status);
+    draw_network_line_locked(30);
     u8g2_SendBuffer(&screen);
     return transfer_error;
 }
@@ -141,7 +180,8 @@ esp_err_t init(void)
     return show_status("Starting...", "", "");
 }
 
-esp_err_t show_status(const char *status, const char *ssid, const char *address)
+esp_err_t show_status(const char *status, const char *ssid, const char *address,
+                      bool access_point)
 {
     if (!status || !ssid || !address) {
         return ESP_ERR_INVALID_ARG;
@@ -154,6 +194,23 @@ esp_err_t show_status(const char *status, const char *ssid, const char *address)
     snprintf(current_status, sizeof(current_status), "%s", status);
     snprintf(current_ssid, sizeof(current_ssid), "%s", ssid);
     snprintf(current_address, sizeof(current_address), "%s", address);
+    current_access_point = access_point;
+    const esp_err_t result = power_save_enabled ? ESP_OK : draw_status_locked();
+    xSemaphoreGive(mutex);
+    return result;
+}
+
+esp_err_t show_mode(const char *mode)
+{
+    if (!mode) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!mutex || !device) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    xSemaphoreTake(mutex, portMAX_DELAY);
+    snprintf(current_mode, sizeof(current_mode), "%s", mode);
     const esp_err_t result = power_save_enabled ? ESP_OK : draw_status_locked();
     xSemaphoreGive(mutex);
     return result;

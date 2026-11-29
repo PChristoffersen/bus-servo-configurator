@@ -17,5 +17,8 @@ struct Settings {
 esp_err_t init(void);
 esp_err_t get_settings(Settings *settings);
 esp_err_t save_settings(const Settings *settings, const char *sta_password, const char *ap_password);
+/* Save the other Wi-Fi mode (access point <-> station) and restart to apply it.
+ * Only returns on failure. */
+esp_err_t toggle_mode_and_restart(void);
 
 }

@@ -53,8 +53,9 @@ static esp_err_t update_mode_led_locked(void)
 {
     const uint32_t level = idle_mode ? IDLE_BRIGHTNESS : BRIGHTNESS;
     const uint32_t red = mode_led == ModeLed::Snoop ? level : 0;
-    const uint32_t blue = mode_led != ModeLed::Off ? level : 0;
-    esp_err_t err = led_strip_set_pixel(strip, MODE_LED_INDEX, red, 0, blue);
+    const uint32_t green = mode_led == ModeLed::Passthrough ? level : 0;
+    const uint32_t blue = mode_led == ModeLed::Snoop ? level : 0;
+    esp_err_t err = led_strip_set_pixel(strip, MODE_LED_INDEX, red, green, blue);
     if (err == ESP_OK) {
         err = led_strip_refresh(strip);
     }

@@ -696,6 +696,23 @@ static void snoop_task(void *)
     vTaskDelete(nullptr);
 }
 
+/* Baud changes only reconfigure this board's UART and never transmit, so they
+ * are allowed in normal and snoop mode. Passthrough fixed the console rate when
+ * it started, so the bus rate must not change underneath it. */
+static bool passthrough_forwarding_locked(void)
+{
+    return (passthrough_running_tasks &
+            (PASSTHROUGH_TO_SERVO_DONE | PASSTHROUGH_TO_HOST_DONE)) != 0;
+}
+
+static void discard_snooped_input_locked(void)
+{
+    if (bus_claimed) {
+        // Bytes received around the rate switch are garbage; the decoders resync.
+        uart_flush_input(board::SERVO_UART_PORT);
+    }
+}
+
 static esp_err_t stop_passthrough_tasks(void)
 {
     if (passthrough_running_tasks == 0) {
@@ -872,7 +889,7 @@ esp_err_t set_baud_rate(uint32_t baud_rate)
     }
 
     xSemaphoreTake(bus_mutex, portMAX_DELAY);
-    if (bus_claimed) {
+    if (passthrough_forwarding_locked()) {
         xSemaphoreGive(bus_mutex);
         return ESP_ERR_NOT_ALLOWED;
     }
@@ -891,6 +908,7 @@ esp_err_t set_baud_rate(uint32_t baud_rate)
         configured_baud_rate = baud_rate;
         baud_rate_saved_in_nvs = true;
         reset_bus_metrics_baseline_locked();
+        discard_snooped_input_locked();
     }
     xSemaphoreGive(bus_mutex);
     if (err != ESP_OK) {
@@ -908,7 +926,7 @@ esp_err_t reset_baud_rate(void)
     }
 
     xSemaphoreTake(bus_mutex, portMAX_DELAY);
-    if (bus_claimed) {
+    if (passthrough_forwarding_locked()) {
         xSemaphoreGive(bus_mutex);
         return ESP_ERR_NOT_ALLOWED;
     }
@@ -927,6 +945,7 @@ esp_err_t reset_baud_rate(void)
         configured_baud_rate = CONFIG_SERVO_BAUD_RATE;
         baud_rate_saved_in_nvs = false;
         reset_bus_metrics_baseline_locked();
+        discard_snooped_input_locked();
     }
     xSemaphoreGive(bus_mutex);
     if (err != ESP_OK) {

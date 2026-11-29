@@ -9,9 +9,12 @@
 #include <esp_event.h>
 #include <esp_log.h>
 #include <esp_netif.h>
+#include <esp_system.h>
 #include <esp_wifi.h>
 #include <mdns.h>
 #include <nvs.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #include "display.h"
 #include "status_led.h"
@@ -51,7 +54,8 @@ static void show_wifi_status(const char *status, status_led::WifiStatus led_stat
     if (status_line[0] == '\0') {
         snprintf(status_line, sizeof(status_line), "%s", status);
     }
-    const esp_err_t err = display::show_status(status_line, active_ssid, address);
+    const esp_err_t err = display::show_status(status_line, active_ssid, address,
+                                                 !station_mode_active);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to update display: %s", esp_err_to_name(err));
     }
@@ -705,6 +709,28 @@ esp_err_t save_settings(const Settings *settings, const char *sta_password, cons
     if (err == ESP_OK) err = nvs_commit(nvs);
     nvs_close(nvs);
     return err;
+}
+
+esp_err_t toggle_mode_and_restart(void)
+{
+    char mode[sizeof("sta")] = "ap";
+    nvs_handle_t nvs = 0;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs);
+    if (err == ESP_OK) {
+        err = read_setting(nvs, "mode", mode, sizeof(mode));
+        nvs_close(nvs);
+    }
+    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
+        return err;
+    }
+
+    // Unconfigured station mode shows WIFI NOT CONFIGURED; another long press returns to AP.
+    const char *next_mode = strcmp(mode, "sta") == 0 ? "ap" : "sta";
+    ESP_RETURN_ON_ERROR(save_setting("mode", next_mode), TAG, "Failed to save Wi-Fi mode");
+    ESP_LOGW(TAG, "Wi-Fi mode switched to %s; restarting", next_mode);
+    display::show_status(strcmp(next_mode, "ap") == 0 ? "SWITCHING TO AP" : "SWITCHING TO STA", "", "");
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    esp_restart();
 }
 
 }

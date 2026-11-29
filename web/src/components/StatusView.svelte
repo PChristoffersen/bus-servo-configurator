@@ -2,7 +2,6 @@
   import ServoCard from "./ServoCard.svelte";
   import type { BusMode, ConnectionState, ServoTelemetry } from "../lib/device-types";
 
-  export let uptimeMs: number | null;
   export let busRxBytesPerSecond: number | null;
   export let busTxBytesPerSecond: number | null;
   export let busUtilizationPercent: number | null;
@@ -11,18 +10,6 @@
   export let connection: ConnectionState;
   export let busMode: BusMode = "normal";
   export let onRescan: () => void;
-
-  function formatUptime(milliseconds: number | null): string {
-    if (milliseconds === null) return "--";
-    const seconds = Math.floor(milliseconds / 1000);
-    const days = Math.floor(seconds / 86400);
-    const hours = Math.floor((seconds % 86400) / 3600);
-    const minutes = Math.floor((seconds % 3600) / 60);
-    const remainder = seconds % 60;
-    return days > 0
-      ? `${days}d ${hours}h ${minutes}m`
-      : `${hours}h ${minutes}m ${remainder}s`;
-  }
 
   function formatByteRate(bytesPerSecond: number | null): string {
     if (bytesPerSecond === null) return "--";
@@ -89,12 +76,7 @@
     <p class="reading-note">Transmitted per second</p>
   </article>
   <article class="reading">
-    <p class="reading-label"><span class="index">04</span> Uptime</p>
-    <p class="reading-value">{formatUptime(uptimeMs)}</p>
-    <p class="reading-note">Since last boot</p>
-  </article>
-  <article class="reading">
-    <p class="reading-label"><span class="index">05</span> Round trip</p>
+    <p class="reading-label"><span class="index">04</span> Round trip</p>
     <p class="reading-value">{responseMs === null ? "--" : `${responseMs} ms`}</p>
     <p class="reading-note">Last status response</p>
   </article>

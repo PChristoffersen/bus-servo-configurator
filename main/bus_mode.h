@@ -24,8 +24,6 @@ Mode saved_mode(void);
 esp_err_t restore_saved_mode(void);
 esp_err_t set_mode(Mode mode);
 Mode get_mode(void);
-/* Long-press action: enter passthrough from normal mode, otherwise return to normal. */
-esp_err_t toggle_passthrough(void);
 
 const char *mode_name(Mode mode);
 bool parse_mode(const char *name, Mode *mode);

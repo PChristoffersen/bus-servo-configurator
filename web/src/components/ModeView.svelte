@@ -96,7 +96,8 @@
 <section class="mode-panel" aria-label="Bus mode">
   <fieldset class="mode-options">
     <legend class="eyebrow">Select how the controller uses the servo bus</legend>
-    {#each MODES as option (option.mode)}
+    <div class="mode-option-list">
+      {#each MODES as option (option.mode)}
       <label class={`mode-option ${option.mode}`}>
         <input type="radio" name="bus-mode" value={option.mode} bind:group={selectedMode}
           disabled={pending} />
@@ -114,18 +115,16 @@
               The servo bus stays at {formatBaud(servoBaudRate)}; bytes are forwarded between the two rates.
             {/if}
           {:else}
-            Another controller owns the bus. This board only listens at {formatBaud(servoBaudRate)}
-            and never transmits; the console stays available.
+            Another controller owns the bus. This board only listens, at the bus baud rate from
+            Settings ({formatBaud(servoBaudRate)}), and never transmits; the console stays available.
           {/if}
         </span>
       </label>
     {/each}
+    </div>
   </fieldset>
   <p class="field-caption mode-caption">
-    Outside normal mode, servo values come from the other controller's queries and the Servos
-    page is unavailable. Returning to normal rescans the bus. The selected mode is kept across
-    restarts. A long press on the board button switches between normal and passthrough. The
-    second LED is off in normal mode, blue in passthrough and magenta in snoop mode.
+    Outside normal mode, servo values come from the other controller's queries.
   </p>
   <div class="form-actions">
     <button class="primary-button" type="button" onclick={() => void applyMode()}

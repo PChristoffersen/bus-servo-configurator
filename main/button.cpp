@@ -8,7 +8,7 @@
 
 #include "board.h"
 #include "idle_manager.h"
-#include "bus_mode.h"
+#include "wifi.h"
 
 namespace button {
 
@@ -17,19 +17,16 @@ namespace button {
  * -------------------------------------------------------------------------------- */
 
 static constexpr char TAG[] = "button";
-static constexpr uint16_t LONG_PRESS_MS = 800;
+static constexpr uint16_t LONG_PRESS_MS = 2000;
 static button_handle_t handle = nullptr;
 static TaskHandle_t action_task_handle = nullptr;
 
 static void action_task(void *)
 {
     while (true) {
-        // Coalesce repeated long presses queued while a mode switch was in progress.
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        const esp_err_t err = bus_mode::toggle_passthrough();
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to change bus mode: %s", esp_err_to_name(err));
-        }
+        const esp_err_t err = wifi::toggle_mode_and_restart();
+        ESP_LOGE(TAG, "Failed to switch Wi-Fi mode: %s", esp_err_to_name(err));
     }
 }
 

@@ -70,11 +70,11 @@
   let selectedServoDetailView: ServoDetailViewMode = initialRoute.servoDetailView;
   let settingsMounted = activeView === "settings";
   let connection: ConnectionState = "Connecting";
-  let uptimeMs: number | null = null;
   let busRxBytesPerSecond: number | null = null;
   let busTxBytesPerSecond: number | null = null;
   let busUtilizationPercent: number | null = null;
   let busMode: BusMode = "normal";
+  let busModeKnown = false;
   let responseMs: number | null = null;
   let servos: ServoTelemetry[] = [];
   let eepromReadState: EepromReadState | null = null;
@@ -237,6 +237,7 @@
 
   function setBusMode(mode: BusMode) {
     busMode = mode;
+    busModeKnown = true;
     if (mode !== "normal") {
       eepromReadState = null;
       if (activeView === "servos") {
@@ -346,7 +347,6 @@
             return;
           }
           if (!isStatusMessage(message)) return;
-          uptimeMs = message.uptime_ms;
           busRxBytesPerSecond = message.bus_rx_bytes_per_second;
           busTxBytesPerSecond = message.bus_tx_bytes_per_second;
           busUtilizationPercent = message.bus_utilization_percent;
@@ -391,10 +391,10 @@
 </svelte:head>
 
 <main class="shell">
-  <DeviceHeader {activeView} {connection} {busMode} onViewChange={openView} />
+  <DeviceHeader {activeView} {connection} {busMode} {busModeKnown} onViewChange={openView} />
 
   {#if activeView === "status"}
-    <StatusView {uptimeMs} {busRxBytesPerSecond} {busTxBytesPerSecond} {busUtilizationPercent} {responseMs} {servos} {connection} {busMode} onRescan={requestRescan} />
+    <StatusView {busRxBytesPerSecond} {busTxBytesPerSecond} {busUtilizationPercent} {responseMs} {servos} {connection} {busMode} onRescan={requestRescan} />
   {/if}
 
   {#if activeView === "mode"}
@@ -428,7 +428,7 @@
 
   {#if settingsMounted}
     <div hidden={activeView !== "settings"}>
-      <SettingsView {connection} busAvailable={busMode === "normal"} />
+      <SettingsView {connection} {busMode} />
     </div>
   {/if}
 

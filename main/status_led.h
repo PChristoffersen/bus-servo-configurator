@@ -16,7 +16,7 @@ esp_err_t set_wifi_status(WifiStatus status);
 esp_err_t set_idle(bool idle);
 enum class ModeLed {
     Off,
-    Passthrough,  // Blue
+    Passthrough,  // Green
     Snoop,        // Magenta
 };
 

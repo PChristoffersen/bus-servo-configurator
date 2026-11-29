@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { ConnectionState, DeviceSettings, NetworkDraft } from "../lib/device-types";
+  import type { BusMode, ConnectionState, DeviceSettings, NetworkDraft } from "../lib/device-types";
 
   export let connection: ConnectionState;
-  export let busAvailable = true;
+  export let busMode: BusMode = "normal";
+  $: baudLocked = busMode === "passthrough";
 
   let settings: DeviceSettings | null = null;
   let networkDraft: NetworkDraft = {
@@ -404,25 +405,27 @@
         <form class="settings-form" onsubmit={saveServo}>
           <label class="field servo-baud-field">
             <span>Bus baud rate</span>
-            <select bind:value={servoBaudRateInput} required disabled={!busAvailable}>
+            <select bind:value={servoBaudRateInput} required disabled={baudLocked}>
               {#each settings.servo_baud_rates as baudRate}
                 <option value={String(baudRate)}>{baudRate.toLocaleString()} baud</option>
               {/each}
             </select>
           </label>
           <p class="field-caption">
-            {#if !busAvailable}
-              The baud rate can only be changed in normal mode.
+            {#if baudLocked}
+              The baud rate cannot be changed while servo passthrough is active.
+            {:else if busMode === "snoop"}
+              Snoop mode listens at this rate; it must match the controller that owns the bus.
             {:else}
               Must match the servos' configured rate. Default: {settings.servo_baud_rate_default.toLocaleString()} baud.
             {/if}
           </p>
           <div class="form-actions">
-            <button class="primary-button" type="submit" disabled={servoSaving || settingsLoading || !busAvailable}>
+            <button class="primary-button" type="submit" disabled={servoSaving || settingsLoading || baudLocked}>
               Save
             </button>
             <button class="text-button" type="button" onclick={() => void resetServo()}
-              disabled={servoSaving || !settings.servo_baud_rate_saved || !busAvailable}>
+              disabled={servoSaving || !settings.servo_baud_rate_saved || baudLocked}>
               Restore default
             </button>
             {#if servoMessage}<p class="form-message" role="status">{servoMessage}</p>{/if}

@@ -32,7 +32,7 @@ body {
   animation: arrive 500ms ease-out both;
 }
 
-.topbar, .brand, .connection, .reading-label, .footer {
+.topbar, .brand, .mode-indicator, .reading-label, .footer {
   display: flex;
   align-items: center;
 }
@@ -95,24 +95,39 @@ h1 span { color: #75806f; font-weight: 450; }
 }
 
 .view-tabs button:disabled { cursor: not-allowed; opacity: 0.4; }
-.view-tabs button.mode-passthrough:not(.active) { color: #2f6fb3; }
+.view-tabs button.mode-passthrough:not(.active) { color: #2e8540; }
 .view-tabs button.mode-snoop:not(.active) { color: #9b3a9b; }
 
-.connection {
+.mode-indicator {
   gap: 8px;
+  border: 0;
+  padding: 6px 0;
+  background: transparent;
   color: #777e74;
   font: 11px/1 ui-monospace, "SFMono-Regular", Consolas, monospace;
   text-transform: uppercase;
+  cursor: pointer;
 }
+.mode-indicator:hover { color: var(--ink); }
 
-.connection-dot, .footer b {
+/* Dot colours match the second LED: off (normal), green, magenta. */
+.mode-dot { width: 7px; height: 7px; border-radius: 50%; border: 1px solid transparent; background: #b9beb3; }
+.mode-indicator.mode-passthrough { color: #2e8540; }
+.mode-indicator.mode-passthrough .mode-dot { background: #2e8540; }
+.mode-indicator.mode-snoop { color: #9b3a9b; }
+.mode-indicator.mode-snoop .mode-dot { background: #9b3a9b; }
+/* Unknown or offline: muted text and a hollow dot */
+.mode-indicator.unconfirmed { color: #9aa095; }
+.mode-indicator.unconfirmed .mode-dot { background: transparent; border-color: currentColor; }
+
+.footer b {
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--clay);
 }
 
-.connection.online .connection-dot, .footer .online b { background: #7d9c35; }
+.footer .online b { background: #7d9c35; }
 
 .intro {
   position: relative;
@@ -200,7 +215,7 @@ h2 {
 
 .readings {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   padding: 28px 0 40px;
 }
 
@@ -215,7 +230,6 @@ h2 {
 .reading:nth-child(2) { animation-delay: 80ms; }
 .reading:nth-child(3) { animation-delay: 160ms; }
 .reading:nth-child(4) { animation-delay: 240ms; }
-.reading:nth-child(5) { animation-delay: 320ms; }
 
 .reading-label {
   gap: 9px;
@@ -727,7 +741,10 @@ h2 {
 .form-message { flex-basis: 100%; margin: 0; color: #52642c; font-size: 12px; line-height: 1.5; }
 .notice { margin: 24px 0; font-size: 13px; }
 .notice.error { color: #a5412f; }
-.mode-options { display: grid; gap: 10px; max-width: 720px; margin: 0 0 22px; padding: 0; border: 0; }
+.mode-options { max-width: 720px; margin: 28px 0 22px; padding: 0; border: 0; }
+/* Floated so the legend's margin applies like a normal block */
+.mode-options legend { float: left; width: 100%; margin: 0 0 14px; padding: 0; }
+.mode-option-list { clear: both; display: grid; gap: 10px; }
 .mode-option {
   display: grid;
   grid-template-columns: auto 1fr;
@@ -742,9 +759,10 @@ h2 {
 .mode-option strong { font-size: 14px; }
 .mode-option span { color: var(--muted); font-size: 13px; line-height: 1.55; }
 .mode-option .mode-current { margin-left: 8px; font: 10px/1 ui-monospace, "SFMono-Regular", Consolas, monospace; text-transform: uppercase; }
-.mode-option.passthrough .mode-current { color: #2f6fb3; }
+/* Active-mode colours match the second LED: off (normal), green, magenta. */
+.mode-option.passthrough .mode-current { color: #2e8540; }
 .mode-option.snoop .mode-current { color: #9b3a9b; }
-.mode-option.normal .mode-current { color: #52642c; }
+.mode-option.normal .mode-current { color: var(--muted); }
 .mode-panel { max-width: 720px; padding-bottom: 32px; }
 .mode-caption { margin: 0 0 18px; }
 .mode-readings { grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--rule); }
@@ -782,7 +800,8 @@ h2 {
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 
 @media (max-width: 900px) {
-  .readings { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .readings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mode-readings { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 @media (max-width: 680px) {
@@ -814,7 +833,7 @@ h2 {
   .topbar { gap: 14px; }
   .view-tabs { order: 3; width: 100%; }
   .view-tabs button { flex: 1; }
-  .connection { margin-left: auto; }
+  .mode-indicator { margin-left: auto; }
   .settings-heading { align-items: start; padding: 34px 0 22px; }
   .settings-heading h2 { font-size: 30px; }
   .settings-layout { grid-template-columns: 1fr; gap: 32px; padding: 26px 0 34px; }
