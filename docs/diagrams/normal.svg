@@ -1,0 +1,201 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 505" width="940" height="505" role="img" aria-label="Normal mode wiring: power supply into the board, servos daisy-chained on the servo bus, web UI over WiFi">
+<title>Normal mode wiring: power supply into the board, servos daisy-chained on the servo bus, web UI over WiFi</title>
+
+<style>
+  :root { --bg:#ffffff; --fg:#1f2328; --muted:#59636e; --card:#f6f8fa; --stroke:#d1d9e0;
+          --bus:#2f6fd6; --pwr:#d1242f; --usb:#6e7781; --wifi:#1a7f37; --note:#9a6700; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0d1117; --fg:#e6edf3; --muted:#9198a1; --card:#161b22; --stroke:#3d444d;
+            --bus:#4d8ff0; --pwr:#f85149; --usb:#9198a1; --wifi:#3fb950; --note:#d29922; }
+  }
+  text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: var(--fg); }
+  .title { font-size: 22px; font-weight: 700; }
+  .sub { font-size: 14px; fill: var(--muted); }
+  .lbl { font-size: 13px; }
+  .small { font-size: 11px; fill: var(--muted); }
+  .pcb { font-size: 9px; fill: #c9d1d9; }
+  .note { font-size: 12px; fill: var(--note); font-style: italic; }
+  .card { fill: var(--card); stroke: var(--stroke); stroke-width: 1.5; }
+  .bus { fill: none; stroke: var(--bus); stroke-width: 6; stroke-linecap: round; stroke-linejoin: round; }
+  .pwr { fill: none; stroke: var(--pwr); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+  .usb { fill: none; stroke: var(--usb); stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; }
+  .wifi { fill: none; stroke: var(--wifi); stroke-width: 2.5; stroke-dasharray: 7 6; stroke-linecap: round; }
+  .flow { fill: none; stroke: var(--fg); stroke-width: 1.5; marker-end: url(#arrow); }
+  .flow2 { fill: none; stroke: var(--fg); stroke-width: 1.5; marker-end: url(#arrow); marker-start: url(#arrow-start); }
+</style>
+<defs>
+  <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="3"/></filter>
+  <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+    <path d="M0,0 L10,5 L0,10 z" style="fill: var(--fg)"/>
+  </marker>
+  <marker id="arrow-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+    <path d="M10,0 L0,5 L10,10 z" style="fill: var(--fg)"/>
+  </marker>
+</defs>
+
+<rect width="940" height="505" rx="12" style="fill: var(--bg)"/>
+<text x="30" y="40" class="title" text-anchor="start">Normal (standalone)</text>
+<text x="30" y="64" class="sub" text-anchor="start">The board scans, polls and commands the servos itself.</text>
+<path class="pwr" d="M190,285 L308,285"/>
+<rect class="card" x="40" y="257" width="150" height="56" rx="8"/>
+<text x="115" y="281" class="lbl" text-anchor="middle">Power supply</text>
+<text x="115" y="299" class="small" text-anchor="middle">6–12 V DC supply</text>
+<path class="bus" d="M395,196 L395,160 L698.8,160 L698.8,128.1"/>
+<path class="bus" d="M725.2,128.1 L725.2,160 L838.8,160 L838.8,128.1"/>
+<g transform="translate(712 72) scale(0.33)">
+<rect x="-88" y="-102" width="176" height="310" rx="9" fill="#1b1d1c" stroke="#57606a" stroke-width="3"/>
+<rect x="-82" y="-96" width="164" height="168" rx="6" fill="#232625" stroke="#303432" stroke-width="2"/>
+<line x1="-88" y1="78" x2="88" y2="78" stroke="#0d0e0d" stroke-width="3"/>
+<circle cx="-70" cy="-82" r="7" fill="#3a3e3b"/>
+<circle cx="-70" cy="-82" r="3" fill="#121312"/>
+<circle cx="70" cy="-82" r="7" fill="#3a3e3b"/>
+<circle cx="70" cy="-82" r="3" fill="#121312"/>
+<circle cx="-70" cy="192" r="7" fill="#3a3e3b"/>
+<circle cx="-70" cy="192" r="3" fill="#121312"/>
+<circle cx="70" cy="192" r="7" fill="#3a3e3b"/>
+<circle cx="70" cy="192" r="3" fill="#121312"/>
+<g transform="translate(-6 148)">
+<rect x="-36" y="-56" width="72" height="112" rx="3" fill="#151716" stroke="#4b504c" stroke-width="2"/>
+<line x1="-2" y1="-48" x2="-2" y2="48" stroke="#7d9c35" stroke-width="1.5"/>
+<text transform="translate(-12 0) rotate(-90)" text-anchor="middle" dominant-baseline="middle" font-size="15" font-weight="700" letter-spacing="1.5" style="fill: #a8c84a">BUS SERVO</text>
+<text transform="translate(16 0) rotate(-90)" text-anchor="middle" dominant-baseline="middle" font-size="15" font-weight="700" font-style="italic" style="fill: #7d9c35">Smart Servo</text>
+</g>
+<g transform="rotate(-50)">
+<path d="M 225 0 L 23.0 68.2 A 72 72 0 1 1 23.0 -68.2 Z" fill="#e2333f" stroke="#b51f2c" stroke-width="4" stroke-linejoin="round"/>
+<g transform="rotate(0) translate(53 0)">
+<circle r="14" fill="#3d3a2f"/><circle r="10" fill="#2a2820" stroke="#6d6857" stroke-width="2"/>
+<path d="M 5 0 L 2.5 4.3 L -2.5 4.3 L -5 0 L -2.5 -4.3 L 2.5 -4.3 Z" fill="#0e0e0b"/></g>
+<g transform="rotate(90) translate(53 0)">
+<circle r="14" fill="#3d3a2f"/><circle r="10" fill="#2a2820" stroke="#6d6857" stroke-width="2"/>
+<path d="M 5 0 L 2.5 4.3 L -2.5 4.3 L -5 0 L -2.5 -4.3 L 2.5 -4.3 Z" fill="#0e0e0b"/></g>
+<g transform="rotate(180) translate(53 0)">
+<circle r="14" fill="#3d3a2f"/><circle r="10" fill="#2a2820" stroke="#6d6857" stroke-width="2"/>
+<path d="M 5 0 L 2.5 4.3 L -2.5 4.3 L -5 0 L -2.5 -4.3 L 2.5 -4.3 Z" fill="#0e0e0b"/></g>
+<g transform="rotate(270) translate(53 0)">
+<circle r="14" fill="#3d3a2f"/><circle r="10" fill="#2a2820" stroke="#6d6857" stroke-width="2"/>
+<path d="M 5 0 L 2.5 4.3 L -2.5 4.3 L -5 0 L -2.5 -4.3 L 2.5 -4.3 Z" fill="#0e0e0b"/></g>
+</g>
+</g>
+<text x="676" y="112" class="lbl" text-anchor="end">ID 1</text>
+<g transform="translate(852 72) scale(0.33)">
+<rect x="-88" y="-102" width="176" height="310" rx="9" fill="#1b1d1c" stroke="#57606a" stroke-width="3"/>
+<rect x="-82" y="-96" width="164" height="168" rx="6" fill="#232625" stroke="#303432" stroke-width="2"/>
+<line x1="-88" y1="78" x2="88" y2="78" stroke="#0d0e0d" stroke-width="3"/>
+<circle cx="-70" cy="-82" r="7" fill="#3a3e3b"/>
+<circle cx="-70" cy="-82" r="3" fill="#121312"/>
+<circle cx="70" cy="-82" r="7" fill="#3a3e3b"/>
+<circle cx="70" cy="-82" r="3" fill="#121312"/>
+<circle cx="-70" cy="192" r="7" fill="#3a3e3b"/>
+<circle cx="-70" cy="192" r="3" fill="#121312"/>
+<circle cx="70" cy="192" r="7" fill="#3a3e3b"/>
+<circle cx="70" cy="192" r="3" fill="#121312"/>
+<g transform="translate(-6 148)">
+<rect x="-36" y="-56" width="72" height="112" rx="3" fill="#151716" stroke="#4b504c" stroke-width="2"/>
+<line x1="-2" y1="-48" x2="-2" y2="48" stroke="#7d9c35" stroke-width="1.5"/>
+<text transform="translate(-12 0) rotate(-90)" text-anchor="middle" dominant-baseline="middle" font-size="15" font-weight="700" letter-spacing="1.5" style="fill: #a8c84a">BUS SERVO</text>
+<text transform="translate(16 0) rotate(-90)" text-anchor="middle" dominant-baseline="middle" font-size="15" font-weight="700" font-style="italic" style="fill: #7d9c35">Smart Servo</text>
+</g>
+<g transform="rotate(-20)">
+<path d="M 225 0 L 23.0 68.2 A 72 72 0 1 1 23.0 -68.2 Z" fill="#e2333f" stroke="#b51f2c" stroke-width="4" stroke-linejoin="round"/>
+<g transform="rotate(0) translate(53 0)">
+<circle r="14" fill="#3d3a2f"/><circle r="10" fill="#2a2820" stroke="#6d6857" stroke-width="2"/>
+<path d="M 5 0 L 2.5 4.3 L -2.5 4.3 L -5 0 L -2.5 -4.3 L 2.5 -4.3 Z" fill="#0e0e0b"/></g>
+<g transform="rotate(90) translate(53 0)">
+<circle r="14" fill="#3d3a2f"/><circle r="10" fill="#2a2820" stroke="#6d6857" stroke-width="2"/>
+<path d="M 5 0 L 2.5 4.3 L -2.5 4.3 L -5 0 L -2.5 -4.3 L 2.5 -4.3 Z" fill="#0e0e0b"/></g>
+<g transform="rotate(180) translate(53 0)">
+<circle r="14" fill="#3d3a2f"/><circle r="10" fill="#2a2820" stroke="#6d6857" stroke-width="2"/>
+<path d="M 5 0 L 2.5 4.3 L -2.5 4.3 L -5 0 L -2.5 -4.3 L 2.5 -4.3 Z" fill="#0e0e0b"/></g>
+<g transform="rotate(270) translate(53 0)">
+<circle r="14" fill="#3d3a2f"/><circle r="10" fill="#2a2820" stroke="#6d6857" stroke-width="2"/>
+<path d="M 5 0 L 2.5 4.3 L -2.5 4.3 L -5 0 L -2.5 -4.3 L 2.5 -4.3 Z" fill="#0e0e0b"/></g>
+</g>
+</g>
+<text x="816" y="112" class="lbl" text-anchor="end">ID 2</text>
+<text x="546.9" y="150" class="small" text-anchor="middle">servo bus</text>
+<rect x="320" y="215" width="300" height="140" rx="14" fill="#16191d" stroke="#57606a" stroke-width="1.5"/>
+<circle cx="333" cy="228" r="9.5" fill="#c9cdd2"/>
+<circle cx="333" cy="228" r="5.5" style="fill: var(--bg)"/>
+<circle cx="607" cy="228" r="9.5" fill="#c9cdd2"/>
+<circle cx="607" cy="228" r="5.5" style="fill: var(--bg)"/>
+<circle cx="333" cy="342" r="9.5" fill="#c9cdd2"/>
+<circle cx="333" cy="342" r="5.5" style="fill: var(--bg)"/>
+<circle cx="607" cy="342" r="9.5" fill="#c9cdd2"/>
+<circle cx="607" cy="342" r="5.5" style="fill: var(--bg)"/>
+<rect x="308" y="261" width="58" height="48" rx="2" fill="#050505" stroke="#3a3a3a"/>
+<rect x="308" y="267" width="10" height="36" fill="#1e1e1e"/>
+<text x="326" y="321" class="pcb" text-anchor="start">DC 6~12V</text>
+<rect x="431" y="224" width="142" height="50" rx="2" fill="#2a2d33"/>
+<rect x="435" y="228" width="134" height="42" fill="#04121f"/>
+<rect x="573" y="227" width="7" height="44" fill="#b9772b"/>
+<g transform="translate(436 232) scale(1.03125)" style="fill: #4fc3f7">
+<text x="0" y="12" font-size="12.5" font-weight="700" style="fill: #4fc3f7; font-family: Helvetica, Arial, sans-serif">NORMAL</text>
+<text x="0" y="21" font-size="10" lengthAdjust="spacingAndGlyphs" textLength="48" style="fill: #4fc3f7; font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace">AP READY</text>
+<text x="0" y="30" font-size="10" lengthAdjust="spacingAndGlyphs" textLength="42" style="fill: #4fc3f7; font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace">FTServo</text>
+<text x="128" y="30" font-size="10" lengthAdjust="spacingAndGlyphs" textLength="66" text-anchor="end" style="fill: #4fc3f7; font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace">192.168.4.1</text>
+</g>
+<rect x="372.0" y="218" width="46" height="18" rx="2" fill="#f2f2f2" stroke="#9a9a9a"/>
+<rect x="376.0" y="220" width="38" height="10" rx="1" fill="#dcdcdc"/>
+<circle cx="382" cy="227.0" r="2.6" fill="#b08d57"/>
+<line x1="382" y1="227.0" x2="382" y2="199" stroke="#444" stroke-width="5" stroke-linecap="round"/>
+<line x1="382" y1="227.0" x2="382" y2="199" stroke="#ffffff" stroke-width="3" stroke-linecap="round"/>
+<circle cx="395" cy="227.0" r="2.6" fill="#b08d57"/>
+<line x1="395" y1="227.0" x2="395" y2="199" stroke="#444" stroke-width="5" stroke-linecap="round"/>
+<line x1="395" y1="227.0" x2="395" y2="199" stroke="#d1242f" stroke-width="3" stroke-linecap="round"/>
+<circle cx="408" cy="227.0" r="2.6" fill="#b08d57"/>
+<line x1="408" y1="227.0" x2="408" y2="199" stroke="#444" stroke-width="5" stroke-linecap="round"/>
+<line x1="408" y1="227.0" x2="408" y2="199" stroke="#111111" stroke-width="3" stroke-linecap="round"/>
+<text x="395" y="247" class="pcb" text-anchor="middle">S  V  G</text>
+<rect x="372.0" y="334" width="46" height="18" rx="2" fill="#f2f2f2" stroke="#9a9a9a"/>
+<rect x="376.0" y="340" width="38" height="10" rx="1" fill="#dcdcdc"/>
+<circle cx="382" cy="343.0" r="2.6" fill="#b08d57"/>
+<circle cx="395" cy="343.0" r="2.6" fill="#b08d57"/>
+<circle cx="408" cy="343.0" r="2.6" fill="#b08d57"/>
+<text x="369" y="349" class="pcb" text-anchor="end">S V G</text>
+<rect x="486" y="291" width="24" height="24" fill="#22252a" stroke="#555"/>
+<rect x="404" y="295" width="14" height="14" rx="2" fill="#2b2b2b" stroke="#555"/>
+<rect x="378" y="267" width="8" height="4" fill="#8a6a44"/>
+<rect x="378" y="275" width="8" height="4" fill="#8a6a44"/>
+<rect x="384" y="297" width="8" height="4" fill="#8a6a44"/>
+<rect x="384" y="307" width="8" height="4" fill="#8a6a44"/>
+<rect x="442" y="291" width="8" height="4" fill="#8a6a44"/>
+<rect x="442" y="301" width="8" height="4" fill="#8a6a44"/>
+<rect x="525" y="295" width="8" height="4" fill="#8a6a44"/>
+<rect x="546" y="281" width="8" height="4" fill="#8a6a44"/>
+<rect x="560" y="281" width="8" height="4" fill="#8a6a44"/>
+<rect x="436" y="327" width="18" height="18" rx="2" fill="#f4f4f4"/>
+<circle cx="445" cy="336" r="13" fill="#3d8bff" opacity="0.35" filter="url(#glow)"/>
+<circle cx="445" cy="336" r="6" fill="#3d8bff"/>
+<circle cx="445" cy="336" r="2.5" fill="#ffffff" opacity="0.8"/>
+<rect x="472" y="327" width="18" height="18" rx="2" fill="#f4f4f4"/>
+<circle cx="481" cy="336" r="5" fill="#d9d9d9"/>
+<rect x="528" y="332" width="5" height="8" fill="#d1242f"/>
+<text x="530" y="349" class="pcb" text-anchor="middle">PWR</text>
+<rect x="548" y="319" width="27" height="40" rx="3" fill="#b7bcc3" stroke="#6b7078"/>
+<rect x="553" y="343" width="17" height="12" rx="4" fill="#3a3f46"/>
+<text x="590" y="341" class="pcb" transform="rotate(-90 590 341)">USB</text>
+<rect x="595" y="245" width="18" height="18" rx="2" fill="#c9cdd2"/>
+<circle cx="604" cy="254" r="5" fill="#2b2f35"/>
+<text x="604" y="274" class="pcb" text-anchor="middle">BOOT</text>
+<rect x="595" y="307" width="18" height="18" rx="2" fill="#c9cdd2"/>
+<circle cx="604" cy="316" r="5" fill="#2b2f35"/>
+<text x="591" y="319" class="pcb" text-anchor="end">EN</text>
+<text x="435" y="205" class="lbl" text-anchor="start">ESP32 Servo Driver board</text>
+<path d="M637.8,224.8 A6,6 0 0 1 646.2,224.8" fill="none" style="stroke: var(--wifi)" stroke-width="2"/>
+<path d="M634.3,221.3 A11,11 0 0 1 649.7,221.3" fill="none" style="stroke: var(--wifi)" stroke-width="2"/>
+<path d="M630.8,217.8 A16,16 0 0 1 653.2,217.8" fill="none" style="stroke: var(--wifi)" stroke-width="2"/>
+<circle cx="642" cy="229" r="2" style="fill: var(--wifi)"/>
+<path class="wifi" d="M660,225 Q820,221 783,364"/>
+<rect class="card" x="760" y="370" width="46" height="84" rx="8"/>
+<rect x="765" y="380" width="36" height="58" rx="2" style="fill: var(--wifi); opacity: .25"/>
+<circle cx="783" cy="446" r="3" style="fill: var(--muted)"/>
+<text x="820" y="404" class="lbl" text-anchor="start">Web UI</text>
+<text x="820" y="422" class="small" text-anchor="start">control &amp; configure</text>
+<text x="30" y="92" class="note" text-anchor="start">Power from the barrel jack or through the servo connector.</text>
+<line class="bus" x1="30" y1="483" x2="64" y2="483"/>
+<text x="74" y="487" class="small" text-anchor="start">Servo bus (S/V/G)</text>
+<line class="pwr" x1="212.8" y1="483" x2="246.8" y2="483"/>
+<text x="256.8" y="487" class="small" text-anchor="start">Power</text>
+<line class="wifi" x1="318.8" y1="483" x2="352.8" y2="483"/>
+<text x="362.8" y="487" class="small" text-anchor="start">WiFi</text>
+</svg>

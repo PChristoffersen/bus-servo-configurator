@@ -1,82 +1,101 @@
 # Bus Servo Configurator
 
-A WiFi control app for the [Waveshare ESP32 Servo Driver Expansion Board](https://www.waveshare.com/product/servo-driver-with-esp32.htm)
+ESP32 firmware with a built-in web app for the
+[Waveshare Servo Driver with ESP32](https://www.waveshare.com/product/servo-driver-with-esp32.htm).
+It turns the board into a stand-alone tool for Feetech STS/SMS serial bus servos
+(such as the ST3215): scan the bus, move servos, edit their settings and watch
+live telemetry from a phone or laptop browser, with no PC software needed.
 
-![Servos](/docs/screenshots/status.png)
+The board can also sit between a PC or another controller and the servos, to
+pass traffic through or to listen in and log every packet on the bus.
 
-## Servo configuration
+![Status](/docs/screenshots/status.png)
 
-Servos can be controlled and configured through the app.
+## Servos
+
+Scan the bus, toggle torque and move servos to a goal position.
 
 ![Servos](/docs/screenshots/servos.png)
 
+Each servo has a configuration page for its EEPROM settings: angle limits,
+position offset, PID gains, max torque and operating mode. A raw register
+view is also available.
+
 ![Servo configuration](/docs/screenshots/servo-configuration.png)
+
+The history tab plots position, load and current over the last 1 to 30 minutes.
 
 ![Servo history](/docs/screenshots/servo-history.png)
 
-## Packet snppoing
+## Packet log
 
-When in **Passthrough** or **Snoop** mode the controller listens passively on the bus.
-The board logs and decodes bus packets and makes them available as `CVS` download. If 
-the PC or another controller queries telemetry from the servos the board also updates the 
-status page.
+In **Passthrough** and **Snoop** mode the board decodes every packet on the bus.
+The log can be downloaded as CSV, and telemetry that the PC or other controller
+reads from the servos also updates the status page.
 
-![Package log](/docs/screenshots/packet-log.png)
-
+![Packet log](/docs/screenshots/packet-log.png)
 
 ## Settings
 
-### WiFi
+By default the board starts a WiFi access point:
 
-By default the board creats a WiFi AP with the following settings: 
+| SSID | Password | Address |
+|---|---|---|
+| `FTServo` | `12345678` | http://192.168.4.1 |
 
-* SSID: FTServo
-* Password: 12345678
-* IP: 192.168.4.1
+It can also be configured to join an existing network. Switch between access
+point and network mode on the settings page, or hold **BOOT** for 2 seconds;
+either way the board restarts.
 
-The board can be configured to join an existing network.
+The left LED shows WiFi status:
 
-### Other settings
+| Left LED | WiFi status |
+|---|---|
+| blue | Access point |
+| green | Connected to a network |
+| yellow | Connecting |
+| red | Error |
 
-Bus baud rate and telemetry poll rate can changed.
+The settings page also sets the bus baud rate and telemetry poll rate, and
+installs firmware updates.
 
-### Firmware update
+![Settings](/docs/screenshots/settings.png)
 
-The board also supports updating the firmware from this page.
+## Bus modes
 
+| Mode | Who drives the bus | Right LED |
+|---|---|---|
+| **Normal** | The board scans, polls and commands the servos | off |
+| **Passthrough** | A PC tool (e.g. Feetech debug software) over the board's USB serial port | green |
+| **Snoop** | Another controller; the board only listens and never transmits | magenta |
 
-![Servos](/docs/screenshots/settings.png)
-
-
-## Servo bus modes
-
-The contol app can be in on of three modes:
-
-* **Normal**: the controller scans, polls and commands the servos.
-* **Passthrough**: a PC tool (for example the Feetech debug software) talks to
-  the servos directly through the console serial port.
-* **Snoop**: another controller owns the bus and this board only listens. It
-  never transmits on the servo UART.
-
-A triple click on GPIO0 cycles normal → passthrough → snoop →
-normal, which also works when the web UI is unreachable.
+Switch modes in the web app, or triple-click **BOOT**, which also works when
+the web app can't be reached.
 
 ![Mode selection](/docs/screenshots/mode.png)
 
-### Standalone (Normal mode)
+### Normal
 
-In standalone mode the board only needs power either from the barrel jack or servo connector.
+Power the board from the barrel jack or through the servo connector.
 
-![Servos](/docs/photos/standalone.jpg)
+![Normal mode wiring](/docs/diagrams/normal.svg)
 
 ### Passthrough
 
-In passthrough mode the servos can be controlled from a PC, and all traffic from the USB serial port is forwarded to the bus.
+Connect the PC to the USB-C port. Everything it sends is forwarded to the
+servos, and their replies go back to the PC.
 
-![Servos](/docs/photos/passthrough.jpg)
+![Passthrough mode wiring](/docs/diagrams/passthrough.svg)
 
 ### Snoop
 
-In snoop mode another controller on the bus can control the servos, and the board is powered from the bus.
+Connect the other controller to the bottom servo connector. The board is
+powered from the bus.
 
-![Servos](/docs/photos/snoop.jpg)
+![Snoop mode wiring](/docs/diagrams/snoop.svg)
+
+## Utilities
+
+[`utils/`](utils/README.md) has small Python scripts for scanning, moving and
+monitoring servos over a serial port, useful for trying out Passthrough and
+Snoop mode.
