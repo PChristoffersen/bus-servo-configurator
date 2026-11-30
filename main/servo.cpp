@@ -63,7 +63,7 @@ static_assert([] {
     return true;
 }(), "BAUD_RATES must start with the servo baud rate codes");
 static constexpr size_t SYNC_READ_BUFFER_SIZE =
-    SMS_STS_Ex::syncReadResponseSize(MAX_DETECTED_SERVOS, SERVO_STATUS_READ_LENGTH);
+    SMS_STS_Ex::syncReadResponseSize(MAX_SERVOS, SERVO_STATUS_READ_LENGTH);
 static constexpr size_t SERVO_UART_RX_BUFFER_SIZE =
     SYNC_READ_BUFFER_SIZE > 256 ? SYNC_READ_BUFFER_SIZE : 256;
 
@@ -389,7 +389,7 @@ static void poll_telemetry(void)
         return;
     }
 
-    std::array<uint8_t, MAX_DETECTED_SERVOS> servo_ids{};
+    std::array<uint8_t, MAX_SERVOS> servo_ids{};
     for (size_t i = 0; i < detected_servo_count; i++) {
         servo_ids[i] = detected_servos[i].id;
         detected_servos[i].telemetry_valid = false;
@@ -450,9 +450,10 @@ static void record_history_sample(void)
     last_sample_ms = now_ms;
     constexpr uint32_t max_age_ms = telemetry_history::SAMPLE_INTERVAL_MS + 500;
 
-    std::array<telemetry_history::Sample, MAX_DETECTED_SERVOS> samples{};
+    static_assert(telemetry_history::MAX_SERVOS == MAX_SERVOS);
+    std::array<telemetry_history::Sample, MAX_SERVOS> samples{};
     xSemaphoreTake(bus_mutex, portMAX_DELAY);
-    const size_t count = std::min(detected_servo_count, telemetry_history::MAX_SERVOS);
+    const size_t count = detected_servo_count;
     for (size_t i = 0; i < count; i++) {
         const ServoState &state = detected_servos[i];
         const auto fresh = [&](SniffedField field) {
@@ -465,7 +466,8 @@ static void record_history_sample(void)
         };
         samples[i] = {state.id, history_value(state.position, fresh(SNIFFED_POSITION)),
                       history_value(state.load, fresh(SNIFFED_LOAD)),
-                      history_value(state.current, fresh(SNIFFED_CURRENT))};
+                      history_value(state.current, fresh(SNIFFED_CURRENT)),
+                      history_value(state.temperature, fresh(SNIFFED_TEMPERATURE))};
     }
     xSemaphoreGive(bus_mutex);
     telemetry_history::record(now_ms, samples.data(), count);
@@ -664,7 +666,7 @@ static ServoState *find_or_add_sniffed_servo_locked(uint8_t id)
             return &detected_servos[i];
         }
     }
-    if (id > MAX_ID || detected_servo_count == MAX_DETECTED_SERVOS) {
+    if (id > MAX_ID || detected_servo_count == MAX_SERVOS) {
         return nullptr;
     }
     ServoState &state = detected_servos[detected_servo_count++];
@@ -1127,7 +1129,7 @@ esp_err_t init(bool start_claimed)
 
     bus.attach(board::SERVO_UART_PORT);
     bus.syncReadRxBuff = nullptr;
-    bus.syncReadBegin(static_cast<uint8_t>(MAX_DETECTED_SERVOS),
+    bus.syncReadBegin(static_cast<uint8_t>(MAX_SERVOS),
                       SERVO_STATUS_READ_LENGTH, telemetry_idle_interval_ms);
     ESP_RETURN_ON_FALSE(bus.syncReadRxBuff, ESP_ERR_NO_MEM, TAG,
                         "Failed to allocate servo sync-read buffer");
@@ -1336,7 +1338,7 @@ esp_err_t scan(uint8_t first_id, uint8_t last_id)
         }
 
         found_count++;
-        if (detected_servo_count == MAX_DETECTED_SERVOS) {
+        if (detected_servo_count == MAX_SERVOS) {
             continue;
         }
 
@@ -1361,8 +1363,8 @@ esp_err_t scan(uint8_t first_id, uint8_t last_id)
     ESP_LOGI(TAG, "Scan of IDs %u-%u found %u servo(s); stored %u of %u",
              first_id, last_id, static_cast<unsigned>(found_count),
              static_cast<unsigned>(detected_servo_count),
-             static_cast<unsigned>(MAX_DETECTED_SERVOS));
-    if (found_count > MAX_DETECTED_SERVOS) {
+             static_cast<unsigned>(MAX_SERVOS));
+    if (found_count > MAX_SERVOS) {
         ESP_LOGW(TAG, "Servo state capacity reached; additional servos were not stored");
     }
     return ESP_OK;

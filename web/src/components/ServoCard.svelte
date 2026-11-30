@@ -2,7 +2,7 @@
   import MaterialIcon, { type MaterialIconName } from "./MaterialIcon.svelte";
   import ServoPositionGraphic from "./ServoPositionGraphic.svelte";
   import HistoryChart from "./HistoryChart.svelte";
-  import { HISTORY_AXES, telemetryHistory } from "../lib/telemetry-history";
+  import { HISTORY_AXES, historyMaxGapMs, telemetryHistory } from "../lib/telemetry-history";
   import type { ConnectionState, ServoTelemetry, SniffedField } from "../lib/device-types";
 
   export let servo: ServoTelemetry;
@@ -477,6 +477,7 @@
           values={history?.[field.key] ?? []}
           startMs={historyEndMs - SPARKLINE_WINDOW_MS}
           endMs={historyEndMs}
+          maxGapMs={historyMaxGapMs($telemetryHistory.intervalMs)}
           format={field.format}
           {...HISTORY_AXES[field.key]}
         />

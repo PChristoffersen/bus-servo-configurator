@@ -1,6 +1,6 @@
 <script lang="ts">
   import HistoryChart from "./HistoryChart.svelte";
-  import { HISTORY_AXES, telemetryHistory } from "../lib/telemetry-history";
+  import { HISTORY_AXES, historyMaxGapMs, telemetryHistory } from "../lib/telemetry-history";
 
   export let servoId: number;
 
@@ -16,6 +16,8 @@
   $: series = $telemetryHistory.servos.get(servoId);
   $: endMs = $telemetryHistory.nowMs;
   $: startMs = endMs - windowMs;
+  $: maxGapMs = historyMaxGapMs($telemetryHistory.intervalMs);
+  $: intervalLabel = `${$telemetryHistory.intervalMs / 1000} s`;
 </script>
 
 <section class="servo-history" aria-label={`Telemetry history for servo ${servoId}`}>
@@ -32,7 +34,7 @@
         </button>
       {/each}
     </div>
-    <p class="reading-note">Live detail since this page connected; older data is the board's 1 s history.</p>
+    <p class="reading-note">Live detail since this page connected; older data is the board's {intervalLabel} history.</p>
   </div>
 
   {#if series && series.t.length > 0}
@@ -44,6 +46,7 @@
         {...HISTORY_AXES.position}
         {startMs}
         {endMs}
+        {maxGapMs}
       />
       <HistoryChart
         label="Load"
@@ -52,6 +55,7 @@
         {...HISTORY_AXES.load}
         {startMs}
         {endMs}
+        {maxGapMs}
         format={(value) => `${(value / 10).toFixed(1)} %`}
       />
       <HistoryChart
@@ -61,7 +65,18 @@
         {...HISTORY_AXES.current}
         {startMs}
         {endMs}
+        {maxGapMs}
         format={(value) => `${(value * 6.5).toFixed(0)} mA`}
+      />
+      <HistoryChart
+        label="Temperature"
+        times={series.t}
+        values={series.temperature}
+        {...HISTORY_AXES.temperature}
+        {startMs}
+        {endMs}
+        {maxGapMs}
+        format={(value) => `${value.toFixed(0)} °C`}
       />
     </div>
   {:else}

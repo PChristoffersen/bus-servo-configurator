@@ -23,7 +23,7 @@ view is also available.
 
 ![Servo configuration](/docs/screenshots/servo-configuration.png)
 
-The history tab plots position, load and current over the last 1 to 30 minutes.
+The history tab plots position, load, current and temperature over the last 1 to 30 minutes.
 
 ![Servo history](/docs/screenshots/servo-history.png)
 
@@ -39,9 +39,12 @@ reads from the servos also updates the status page.
 
 By default the board starts a WiFi access point:
 
-| SSID | Password | Address |
-|---|---|---|
-| `FTServo` | `12345678` | http://192.168.4.1 |
+| Setting | Default value |
+|---|---|
+| SSID | `FTServo` |
+| Password | `12345678` |
+| Address | http://192.168.4.1 |
+| mDNS | http://servos.local |
 
 It can also be configured to join an existing network. Switch between access
 point and network mode on the settings page, or hold **BOOT** for 2 seconds;

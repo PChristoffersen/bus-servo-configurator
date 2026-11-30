@@ -13,11 +13,11 @@
   /* Non-fixed axis ends are rounded outwards to multiples of this. */
   export let step: number | undefined = undefined;
   export let sparkline = false;
+  /* Samples further apart than this are not joined. */
+  export let maxGapMs = 3000;
 
   const WIDTH = 1000;
   const HEIGHT = 100;
-  /* Samples further apart than this are not joined; the board records once per second. */
-  const MAX_GAP_MS = 3000;
 
   type Range = { min: number; max: number };
 
@@ -62,7 +62,7 @@
       }
       const x = ((t - startMs) / span) * WIDTH;
       const y = HEIGHT - ((value - range.min) / (range.max - range.min)) * HEIGHT;
-      const join = previousT !== null && t - previousT <= MAX_GAP_MS;
+      const join = previousT !== null && t - previousT <= maxGapMs;
       parts.push(`${join ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`);
       if (!join) parts.push(`h0.01`);
       previousT = t;
@@ -115,7 +115,7 @@
         break;
       }
     }
-    if (best < 0 || Math.abs(times[best] - target) > MAX_GAP_MS) return null;
+    if (best < 0 || Math.abs(times[best] - target) > maxGapMs) return null;
     const value = values[best] as number;
     return {
       x: ((times[best] - startMs) / (endMs - startMs)) * 100,

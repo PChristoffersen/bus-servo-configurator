@@ -26,13 +26,13 @@ endmenu
 
 menu "Servo bus"
 
-    config SERVO_MAX_DETECTED_SERVOS
-        int "Maximum number of detected servos"
+    config SERVO_MAX_SERVOS
+        int "Maximum number of servos"
         range 1 254
         default 24
         help
-            Maximum number of servo states stored in the statically allocated
-            servo list.
+            Maximum number of servos the board detects and records in the
+            telemetry history. Servo states are statically allocated.
 
     config SERVO_BAUD_RATE
         int "Servo bus baud rate"
@@ -48,10 +48,19 @@ menu "Servo bus"
         range 2 64
         default 16
         help
-            Statically allocated RAM for the telemetry history (position, load
-            and current, one sample per second). The buffer is shared by all
-            detected servos: 16 KB holds about 17 minutes for 2 servos or
-            about 2 minutes for 24.
+            Statically allocated RAM for the telemetry history (position, load,
+            current and temperature). The buffer is shared by all recorded
+            servos; each sample takes 4 + 8 bytes per servo. At the default 1 s
+            interval, 16 KB holds about 13 minutes for 2 servos or about
+            1.5 minutes for 24.
+
+    config SERVO_HISTORY_INTERVAL_MS
+        int "Telemetry history sample interval (ms)"
+        range 100 60000
+        default 1000
+        help
+            Time between rows in the telemetry history. A longer interval makes
+            the buffer cover a longer period at a coarser resolution.
 
     config PACKET_LOG_BUFFER_KB
         int "Packet log buffer (KB)"

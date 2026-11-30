@@ -15,8 +15,8 @@ namespace telemetry_history {
 
 static constexpr char TAG[] = "history";
 static constexpr size_t BUDGET_BYTES = CONFIG_SERVO_HISTORY_BUDGET_KB * 1024;
-static constexpr size_t VALUES_PER_SERVO = 3;
-static constexpr uint8_t FORMAT_VERSION = 1;
+static constexpr size_t VALUES_PER_SERVO = 4;
+static constexpr uint8_t FORMAT_VERSION = 2;
 
 // Statically allocated so the history never competes for heap at runtime.
 static uint8_t buffer[BUDGET_BYTES];
@@ -96,6 +96,7 @@ void record(uint32_t time_ms, const Sample *samples, size_t count)
         put_u16(value, static_cast<uint16_t>(samples[i].position));
         put_u16(value + 2, static_cast<uint16_t>(samples[i].load));
         put_u16(value + 4, static_cast<uint16_t>(samples[i].current));
+        put_u16(value + 6, static_cast<uint16_t>(samples[i].temperature));
         value += VALUES_PER_SERVO * sizeof(int16_t);
     }
     head = (head + 1) % capacity;

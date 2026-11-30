@@ -17,7 +17,7 @@ namespace servo {
 constexpr uint8_t MIN_ID { 0 };
 constexpr uint8_t MAX_ID { 253 };
 inline constexpr uint16_t MAX_POSITION_OFFSET = 4095;
-inline constexpr size_t MAX_DETECTED_SERVOS = CONFIG_SERVO_MAX_DETECTED_SERVOS;
+inline constexpr size_t MAX_SERVOS = CONFIG_SERVO_MAX_SERVOS;
 inline constexpr uint32_t MIN_TELEMETRY_POLL_INTERVAL_MS = 20;
 inline constexpr uint32_t MAX_TELEMETRY_POLL_INTERVAL_MS = 60000;
 inline constexpr uint8_t MAX_SERVO_MODE = 3;
@@ -126,7 +126,7 @@ struct TelemetryIntervals {
 
 using TelemetryUpdateCallback = void (*)(void);
 
-using ServoStateArray = std::array<ServoState, MAX_DETECTED_SERVOS>;
+using ServoStateArray = std::array<ServoState, MAX_SERVOS>;
 using EepromRegisterArray = std::array<EepromRegisterValue, EEPROM_REGISTER_COUNT>;
 
 struct ServoConfigurationResult {
