@@ -57,6 +57,16 @@ dependencies:
     source:
       type: idf
     version: 6.1.1
+  pchristoffersen/esp_ftservo:
+    component_hash: ed45d1c4761d4877f5822ac4ac1315cac0d2a97d3c0a6687b14b5ba3a1e1381c
+    dependencies:
+    - name: idf
+      version: '>=5.2.0'
+    source:
+      git: https://github.com/PChristoffersen/esp-ftservo.git
+      path: .
+      type: git
+    version: 37562c90a4fcb58dccf05587a5a27ff76fafdce1
   u8g2:
     component_hash: d14291efe977aa3fd1fe4e5066905b4c29ac98c21a8157e9317311acd08acd74
     dependencies: []
@@ -70,7 +80,8 @@ direct_dependencies:
 - espressif/cjson
 - espressif/led_strip
 - espressif/mdns
+- pchristoffersen/esp_ftservo
 - u8g2
-manifest_hash: 776aaa357f77bc47db2251e5defbbf3f31e87ca0aaa7d3b574b7a2ddcb2dbb16
+manifest_hash: 00953edb26356c551a4119f3d63c3ebd932a764dcf0bf1ea0ae07793238d3b06
 target: esp32
 version: 3.0.0

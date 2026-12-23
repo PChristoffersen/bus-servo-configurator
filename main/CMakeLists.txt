@@ -77,7 +77,6 @@ idf_component_register(
         esp_common
         esp_driver_i2c
         esp_driver_uart
-        ftservo
         hal
         soc
     # Private dependencies
@@ -96,6 +95,7 @@ idf_component_register(
         spi_flash
         nvs_flash
         u8g2
+        esp_ftservo
     INCLUDE_DIRS 
         ""
 )
