@@ -6,7 +6,7 @@ ENV LANG=C.UTF-8
 
 RUN apt-get update -y && apt-get install udev -y
 
-RUN echo "source /opt/esp/idf/export.sh > /dev/null 2>&1" >> ~/.bashrc
+RUN echo "source /opt/esp/idf/export.sh > /dev/null 2>&1" >> /etc/bash.bashrc
 
 ENTRYPOINT [ "/opt/esp/entrypoint.sh" ]
 

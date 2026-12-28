@@ -1,5 +1,6 @@
 {
 	"name": "ESP-IDF QEMU",
+	"remoteUser": "ubuntu",
 	"build": {
 		"dockerfile": "Dockerfile",
 		"args": {
@@ -25,5 +26,8 @@
 			]
 		}
 	},
-	"runArgs": ["--privileged"]
+	"runArgs": [
+		"--privileged",
+		"--network=host"
+	]
 }

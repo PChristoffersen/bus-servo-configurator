@@ -15,6 +15,7 @@
 #include <nvs.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <argtable3/argtable3.h>
 
 #include "console.h"
 #include "display.h"
@@ -423,14 +424,26 @@ static esp_err_t init_wifi(void)
  * Commands
  * -------------------------------------------------------------------------------- */
 
+static void *mode_argtable[2] = {};
+
 static int set_wifi_mode(int argc, char **argv)
 {
-    if (argc != 2 || (strcmp(argv[1], "sta") != 0 && strcmp(argv[1], "ap") != 0)) {
-        printf("Usage: wifi_mode <sta|ap>\n");
+    struct arg_str *mode = static_cast<arg_str *>(mode_argtable[0]);
+    struct arg_end *end = static_cast<struct arg_end *>(mode_argtable[1]);
+
+    int nerrors = arg_parse(argc, argv, mode_argtable);
+    if (nerrors != 0) {
+        arg_print_errors(stderr, end, "wifi_mode");
         return 1;
     }
 
-    esp_err_t err = save_setting("mode", argv[1]);
+    const char *mode_str = mode->sval[0];
+    if (strcmp(mode_str, "sta") != 0 && strcmp(mode_str, "ap") != 0) {
+        printf("Invalid mode: %s. Use 'sta' or 'ap'.\n", mode_str);
+        return 1;
+    }
+
+    esp_err_t err = save_setting("mode", mode_str);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to save Wi-Fi mode: %s", esp_err_to_name(err));
         return 1;
@@ -440,17 +453,29 @@ static int set_wifi_mode(int argc, char **argv)
     return 0;
 }
 
+static void *credentials_argtable[4] = {};
+
 static int set_wifi_credentials(int argc, char **argv)
 {
-    if (argc != 4) {
-        printf("Usage: wifi_credentials <sta|ap> <ssid> <password>\n");
+    struct arg_str *mode = static_cast<arg_str *>(credentials_argtable[0]);
+    struct arg_str *ssid = static_cast<arg_str *>(credentials_argtable[1]);
+    struct arg_str *password = static_cast<arg_str *>(credentials_argtable[2]);
+    struct arg_end *end = static_cast<struct arg_end *>(credentials_argtable[3]);
+
+    int nerrors = arg_parse(argc, argv, credentials_argtable);
+    if (nerrors != 0) {
+        arg_print_errors(stderr, end, "wifi_credentials");
         return 1;
     }
 
-    const bool station_mode = strcmp(argv[1], "sta") == 0;
-    const bool access_point_mode = strcmp(argv[1], "ap") == 0;
-    const size_t ssid_length = strlen(argv[2]);
-    const size_t password_length = strlen(argv[3]);
+    const char *mode_str = mode->sval[0];
+    const char *ssid_str = ssid->sval[0];
+    const char *password_str = password->sval[0];
+
+    const bool station_mode = strcmp(mode_str, "sta") == 0;
+    const bool access_point_mode = strcmp(mode_str, "ap") == 0;
+    const size_t ssid_length = strlen(ssid_str);
+    const size_t password_length = strlen(password_str);
     if ((!station_mode && !access_point_mode) || ssid_length == 0 || ssid_length > 32 ||
         password_length > 63 || (access_point_mode && password_length < 8)) {
         printf("Invalid settings: use sta/ap, a 1-32 character SSID, and an AP password of 8-63 characters\n");
@@ -462,10 +487,10 @@ static int set_wifi_credentials(int argc, char **argv)
     nvs_handle_t nvs = 0;
     esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
     if (err == ESP_OK) {
-        err = nvs_set_str(nvs, ssid_key, argv[2]);
+        err = nvs_set_str(nvs, ssid_key, ssid_str);
     }
     if (err == ESP_OK) {
-        err = nvs_set_str(nvs, password_key, argv[3]);
+        err = nvs_set_str(nvs, password_key, password_str);
     }
     if (err == ESP_OK) {
         err = nvs_commit(nvs);
@@ -482,21 +507,27 @@ static int set_wifi_credentials(int argc, char **argv)
     return 0;
 }
 
+static void *subnet_argtable[2] = {};
+
 static int set_ap_subnet(int argc, char **argv)
 {
-    if (argc != 2) {
-        printf("Usage: wifi_ap_subnet <network/prefix|empty>\n");
-        printf("Example: wifi_ap_subnet 192.168.10.0/24; use \"\" for the ESP-IDF default\n");
+    struct arg_str *subnet = static_cast<arg_str *>(subnet_argtable[0]);
+    struct arg_end *end = static_cast<struct arg_end *>(subnet_argtable[1]);
+
+    int nerrors = arg_parse(argc, argv, subnet_argtable);
+    if (nerrors != 0) {
+        arg_print_errors(stderr, end, "wifi_ap_subnet");
         return 1;
     }
 
+    const char *subnet_str = subnet->sval[0];
     esp_netif_ip_info_t ip_info = {};
-    if (argv[1][0] != '\0' && parse_ap_subnet(argv[1], &ip_info) != ESP_OK) {
+    if (subnet_str[0] != '\0' && parse_ap_subnet(subnet_str, &ip_info) != ESP_OK) {
         printf("Invalid subnet; use a network CIDR with prefix /1 through /30, e.g. 192.168.10.0/24\n");
         return 1;
     }
 
-    esp_err_t err = save_setting(AP_SUBNET_KEY, argv[1]);
+    esp_err_t err = save_setting(AP_SUBNET_KEY, subnet_str);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to save AP subnet: %s", esp_err_to_name(err));
         return 1;
@@ -506,20 +537,26 @@ static int set_ap_subnet(int argc, char **argv)
     return 0;
 }
 
+static void *hostname_argtable[2] = {};
+
 static int set_mdns_hostname(int argc, char **argv)
 {
-    if (argc != 2) {
-        printf("Usage: wifi_hostname <hostname|empty>\n");
-        printf("Use \"\" to restore the Kconfig default hostname\n");
+    struct arg_str *hostname = static_cast<arg_str *>(hostname_argtable[0]);
+    struct arg_end *end = static_cast<struct arg_end *>(hostname_argtable[1]);
+
+    int nerrors = arg_parse(argc, argv, hostname_argtable);
+    if (nerrors != 0) {
+        arg_print_errors(stderr, end, "wifi_hostname");
         return 1;
     }
 
-    if (argv[1][0] != '\0' && !is_valid_mdns_hostname(argv[1])) {
+    const char *hostname_str = hostname->sval[0];
+    if (hostname_str[0] != '\0' && !is_valid_mdns_hostname(hostname_str)) {
         printf("Invalid hostname; use a 1-63 character DNS label containing only letters, digits, or hyphens\n");
         return 1;
     }
 
-    esp_err_t err = save_setting(MDNS_HOSTNAME_KEY, argv[1]);
+    esp_err_t err = save_setting(MDNS_HOSTNAME_KEY, hostname_str);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to save mDNS hostname: %s", esp_err_to_name(err));
         return 1;
@@ -529,47 +566,59 @@ static int set_mdns_hostname(int argc, char **argv)
     return 0;
 }
 
+
 static esp_err_t register_commands(void)
 {
-    constexpr esp_console_cmd_t mode_cmd = {
+    mode_argtable[0] = arg_str1(NULL, NULL, "<sta|ap>", "Wi-Fi mode");
+    mode_argtable[1] = arg_end(1);
+    credentials_argtable[0] = arg_str1(NULL, NULL, "<sta|ap>", "Wi-Fi mode");
+    credentials_argtable[1] = arg_str1(NULL, NULL, "<ssid>", "Network SSID");
+    credentials_argtable[2] = arg_str1(NULL, NULL, "<password>", "Network password");
+    credentials_argtable[3] = arg_end(3);
+    subnet_argtable[0] = arg_str1(NULL, NULL, "<network/prefix|empty>", "AP subnet in CIDR notation");
+    subnet_argtable[1] = arg_end(1);
+    hostname_argtable[0] = arg_str1(NULL, NULL, "<hostname|empty>", "mDNS hostname");
+    hostname_argtable[1] = arg_end(1);
+
+    esp_console_cmd_t mode_cmd = {
         .command = "wifi_mode",
         .help = "Save station or access-point mode; restart to apply",
-        .hint = "<sta|ap>",
+        .hint = nullptr,
         .func = &set_wifi_mode,
-        .argtable = nullptr,
+        .argtable = mode_argtable,
         .func_w_context = nullptr,
         .context = nullptr,
     };
     ESP_RETURN_ON_ERROR(esp_console_cmd_register(&mode_cmd), TAG, "Failed to register wifi_mode command");
 
-    constexpr esp_console_cmd_t credentials_cmd = {
+    esp_console_cmd_t credentials_cmd = {
         .command = "wifi_credentials",
         .help = "Save station or access-point SSID/password; restart to apply",
-        .hint = "<sta|ap> <ssid> <password>",
+        .hint = nullptr,
         .func = &set_wifi_credentials,
-        .argtable = nullptr,
+        .argtable = credentials_argtable,
         .func_w_context = nullptr,
         .context = nullptr,
     };
     ESP_RETURN_ON_ERROR(esp_console_cmd_register(&credentials_cmd), TAG, "Failed to register wifi_credentials command");
 
-    constexpr esp_console_cmd_t subnet_cmd = {
+    esp_console_cmd_t subnet_cmd = {
         .command = "wifi_ap_subnet",
         .help = "Save the AP IPv4 subnet; restart to apply (empty restores ESP-IDF default)",
-        .hint = "<network/prefix|empty>",
+        .hint = nullptr,
         .func = &set_ap_subnet,
-        .argtable = nullptr,
+        .argtable = subnet_argtable,
         .func_w_context = nullptr,
         .context = nullptr,
     };
     ESP_RETURN_ON_ERROR(esp_console_cmd_register(&subnet_cmd), TAG, "Failed to register wifi_ap_subnet command");
 
-    constexpr esp_console_cmd_t hostname_cmd = {
+    esp_console_cmd_t hostname_cmd = {
         .command = "wifi_hostname",
         .help = "Save the mDNS hostname; restart to apply (empty restores Kconfig default)",
-        .hint = "<hostname|empty>",
+        .hint = nullptr,
         .func = &set_mdns_hostname,
-        .argtable = nullptr,
+        .argtable = hostname_argtable,
         .func_w_context = nullptr,
         .context = nullptr,
     };

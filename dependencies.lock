@@ -44,7 +44,7 @@ dependencies:
       type: service
     version: 3.1.1
   espressif/mdns:
-    component_hash: 2fa43caa78cc170842255bc7bf71f306bc815cae12e9496bfb12372423019ac7
+    component_hash: 29c9a54a0ac5bc47ef6bc6fad0e25562e93e4daba858a9742b7a8e3c3077503f
     dependencies:
     - name: idf
       require: private
@@ -52,13 +52,13 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 1.15.1
+    version: 1.16.1
   idf:
     source:
       type: idf
     version: 6.1.1
   pchristoffersen/esp_ftservo:
-    component_hash: ed45d1c4761d4877f5822ac4ac1315cac0d2a97d3c0a6687b14b5ba3a1e1381c
+    component_hash: ab88683cb21f20f19c8367c26f1cc3abf040e4e35562bbce380af0688eb89b4f
     dependencies:
     - name: idf
       version: '>=5.2.0'
@@ -66,7 +66,7 @@ dependencies:
       git: https://github.com/PChristoffersen/esp-ftservo.git
       path: .
       type: git
-    version: 37562c90a4fcb58dccf05587a5a27ff76fafdce1
+    version: c0bf4c3cdb05b74a96d22d2487a13ead229047d5
   u8g2:
     component_hash: d14291efe977aa3fd1fe4e5066905b4c29ac98c21a8157e9317311acd08acd74
     dependencies: []
