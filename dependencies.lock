@@ -57,16 +57,16 @@ dependencies:
     source:
       type: idf
     version: 6.1.1
-  pchristoffersen/esp_ftservo:
-    component_hash: ab88683cb21f20f19c8367c26f1cc3abf040e4e35562bbce380af0688eb89b4f
+  pchristoffersen/esp-feetech-sts:
+    component_hash: 40c91210c075f1aac94d9679c533fb82ff21cbf54064de677693e6db1730287c
     dependencies:
     - name: idf
-      version: '>=5.2.0'
+      version: '>=6.0.0'
     source:
-      git: https://github.com/PChristoffersen/esp-ftservo.git
+      git: https://github.com/PChristoffersen/esp-feetech-sts.git
       path: .
       type: git
-    version: c0bf4c3cdb05b74a96d22d2487a13ead229047d5
+    version: 5981436e032cb64036650113c4fcb2516f4c95a5
   u8g2:
     component_hash: d14291efe977aa3fd1fe4e5066905b4c29ac98c21a8157e9317311acd08acd74
     dependencies: []
@@ -80,8 +80,8 @@ direct_dependencies:
 - espressif/cjson
 - espressif/led_strip
 - espressif/mdns
-- pchristoffersen/esp_ftservo
+- pchristoffersen/esp-feetech-sts
 - u8g2
-manifest_hash: 00953edb26356c551a4119f3d63c3ebd932a764dcf0bf1ea0ae07793238d3b06
+manifest_hash: ba575f626f42bd73ac7717f6308c35bba2c4bc4b0af9d745df1aecf3656b0b5e
 target: esp32
 version: 3.0.0

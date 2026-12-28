@@ -5,7 +5,7 @@
 
 #include <esp_err.h>
 
-#include "SCSPacket.h"
+#include <feetech_sts_decoder.h>
 
 /*
  * Ring buffer of decoded bus traffic seen in passthrough and snoop mode. Written
@@ -35,7 +35,7 @@ void clear(void);
 
 /* value: see Kind (0 for requests and replies). */
 void add(Kind kind, Source source, uint64_t at_us, uint8_t id, uint8_t code, uint16_t value,
-         const SCSPacket *packet);
+         const fsts_packet_t *packet);
 
 /*
  * Copy entries with a sequence number after since_seq into buffer, as many as

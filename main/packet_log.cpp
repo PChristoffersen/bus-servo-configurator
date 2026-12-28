@@ -63,10 +63,10 @@ void clear(void)
 }
 
 void add(Kind kind, Source source, uint64_t at_us, uint8_t id, uint8_t code, uint16_t value,
-         const SCSPacket *packet)
+         const fsts_packet_t *packet)
 {
-    uint8_t entry[ENTRY_HEADER_SIZE + SCSPacket::MAX_PARAMS];
-    const uint8_t count = packet ? packet->ParamCount : 0;
+    uint8_t entry[ENTRY_HEADER_SIZE + FSTS_PACKET_MAX_PARAMS];
+    const uint8_t count = packet ? packet->param_count : 0;
     entry[4] = static_cast<uint8_t>(kind);
     entry[5] = static_cast<uint8_t>(source);
     put_u32(entry + 6, static_cast<uint32_t>(at_us / 1000));
@@ -75,9 +75,9 @@ void add(Kind kind, Source source, uint64_t at_us, uint8_t id, uint8_t code, uin
     entry[14] = id;
     entry[15] = code;
     entry[16] = count;
-    entry[17] = packet && packet->Truncated ? FLAG_TRUNCATED : 0;
+    entry[17] = packet && packet->truncated ? FLAG_TRUNCATED : 0;
     if (count > 0) {
-        memcpy(entry + ENTRY_HEADER_SIZE, packet->Params, count);
+        memcpy(entry + ENTRY_HEADER_SIZE, packet->params, count);
     }
     const size_t length = ENTRY_HEADER_SIZE + count;
 

@@ -74,7 +74,7 @@ struct ServoState {
     uint8_t temperature;
     bool torque_enabled;
     bool moving;
-    uint8_t status_flags;  // Servo status register (SMS_STS_STATUS_* error bits)
+    uint8_t status_flags;  // Servo status register (FSTS_STATUS_* error bits)
     bool telemetry_valid;
     uint64_t telemetry_updated_at_ms;
     std::array<uint8_t, RAM_REGISTER_COUNT> ram_registers;

@@ -95,7 +95,7 @@ idf_component_register(
         spi_flash
         nvs_flash
         u8g2
-        esp_ftservo
+        esp-feetech-sts
     INCLUDE_DIRS 
         ""
 )

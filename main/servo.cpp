@@ -15,9 +15,7 @@
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <nvs.h>
-#include <SCSPacket.h>
-#include <SCServo.h>
-#include <SMS_STS_Ex.h>
+#include <feetech_sts.h>
 
 #include "board.h"
 #include "telemetry_history.h"
@@ -31,7 +29,7 @@ static constexpr char BAUD_RATE_KEY[] = "baud_rate";
 static constexpr char TELEMETRY_IDLE_INTERVAL_KEY[] = "poll_idle_ms";
 static constexpr char TELEMETRY_MOVING_INTERVAL_KEY[] = "poll_move_ms";
 
-static SMS_STS_Ex bus;
+static fsts_bus_handle_t bus = nullptr;
 static SemaphoreHandle_t bus_mutex = nullptr;
 static TaskHandle_t telemetry_task_handle = nullptr;
 static TelemetryUpdateCallback telemetry_update_callback = nullptr;
@@ -50,20 +48,17 @@ static constexpr uint32_t TELEMETRY_TASK_NOTIFY_POLL_NOW = 1U << 2;
 static constexpr uint32_t TELEMETRY_TASK_NOTIFY_ALL =
     TELEMETRY_TASK_NOTIFY_RESCAN | TELEMETRY_TASK_NOTIFY_INTERVALS_CHANGED |
     TELEMETRY_TASK_NOTIFY_POLL_NOW;
-static constexpr uint8_t SERVO_STATUS_START_ADDRESS = SMS_STS_STATUS_START;
-static constexpr uint8_t SERVO_STATUS_READ_LENGTH = SMS_STS_STATUS_LEN;
+static constexpr uint8_t SERVO_STATUS_START_ADDRESS = FSTS_RAM_START;
+static constexpr uint8_t SERVO_STATUS_READ_LENGTH = FSTS_RAM_SIZE;
 static_assert(SERVO_STATUS_START_ADDRESS == RAM_REGISTER_START_ADDRESS);
 static_assert(SERVO_STATUS_READ_LENGTH == RAM_REGISTER_COUNT);
-static_assert(SMS_STS_EPROM_REGISTER_COUNT == EEPROM_REGISTER_COUNT);
-static_assert(SMS_STS_BAUD_RATE_CODE_COUNT == SERVO_EEPROM_BAUD_RATE_COUNT);
-static_assert([] {
-    for (size_t i = 0; i < SMS_STS_BAUD_RATE_CODE_COUNT; i++) {
-        if (BAUD_RATES[i] != SMS_STS_Ex::BaudRateCodes[i]) return false;
-    }
-    return true;
-}(), "BAUD_RATES must start with the servo baud rate codes");
+// The EEPROM register list skips reserved address 2
+static_assert(FSTS_EEPROM_SIZE - 1 == EEPROM_REGISTER_COUNT);
+static_assert(FSTS_BAUD_CODE_COUNT == SERVO_EEPROM_BAUD_RATE_COUNT);
+static_assert(FSTS_MAX_ID == MAX_ID);
+// Every reply frame adds FSTS_FRAME_OVERHEAD bytes to its data
 static constexpr size_t SYNC_READ_BUFFER_SIZE =
-    SMS_STS_Ex::syncReadResponseSize(MAX_SERVOS, SERVO_STATUS_READ_LENGTH);
+    MAX_SERVOS * (SERVO_STATUS_READ_LENGTH + FSTS_FRAME_OVERHEAD);
 static constexpr size_t SERVO_UART_RX_BUFFER_SIZE =
     SYNC_READ_BUFFER_SIZE > 256 ? SYNC_READ_BUFFER_SIZE : 256;
 
@@ -96,7 +91,7 @@ static uint64_t passthrough_rx_byte_count = 0;
 static uint64_t passthrough_tx_byte_count = 0;
 
 static constexpr UBaseType_t SNIFF_QUEUE_LENGTH = 64;
-static constexpr uint8_t SERVO_BROADCAST_ID = 0xFE;
+static constexpr uint8_t SERVO_BROADCAST_ID = FSTS_BROADCAST_ID;
 static QueueHandle_t sniff_queue = nullptr;
 
  /* --------------------------------------------------------------------------------
@@ -269,11 +264,6 @@ static esp_err_t clear_saved_telemetry_intervals(void)
     return err;
 }
 
-static int32_t decode_status_word(const uint8_t *status, uint8_t address, uint8_t sign_bit)
-{
-    return bus.decodeSignedWord(&status[address - SERVO_STATUS_START_ADDRESS], sign_bit);
-}
-
 static void add_passthrough_bytes(uint64_t *counter, int count)
 {
     portENTER_CRITICAL(&passthrough_counter_mux);
@@ -287,8 +277,10 @@ static void get_total_byte_counts(uint64_t *rx_byte_count, uint64_t *tx_byte_cou
     const uint64_t forwarded_rx = passthrough_rx_byte_count;
     const uint64_t forwarded_tx = passthrough_tx_byte_count;
     portEXIT_CRITICAL(&passthrough_counter_mux);
-    *rx_byte_count = bus.getRxByteCount() + forwarded_rx;
-    *tx_byte_count = bus.getTxByteCount() + forwarded_tx;
+    fsts_bus_stats_t stats{};
+    fsts_bus_get_stats(bus, &stats);
+    *rx_byte_count = stats.rx_bytes + forwarded_rx;
+    *tx_byte_count = stats.tx_bytes + forwarded_tx;
 }
 
 static void reset_bus_metrics_baseline_locked(void)
@@ -330,17 +322,15 @@ static void update_bus_metrics(void)
 static void decode_ram_registers(ServoState *state)
 {
     const uint8_t *ram = state->ram_registers.data();
-    state->torque_enabled = ram[SMS_STS_TORQUE_ENABLE - SERVO_STATUS_START_ADDRESS] != 0;
-    state->position = decode_status_word(ram, SMS_STS_PRESENT_POSITION_L,
-                                         SMS_STS_POSITION_SIGN_BIT);
-    state->speed = decode_status_word(ram, SMS_STS_PRESENT_SPEED_L, SMS_STS_SPEED_SIGN_BIT);
-    state->load = decode_status_word(ram, SMS_STS_PRESENT_LOAD_L, SMS_STS_LOAD_SIGN_BIT);
-    state->voltage = ram[SMS_STS_PRESENT_VOLTAGE - SERVO_STATUS_START_ADDRESS];
-    state->temperature = ram[SMS_STS_PRESENT_TEMPERATURE - SERVO_STATUS_START_ADDRESS];
-    state->moving = ram[SMS_STS_MOVING - SERVO_STATUS_START_ADDRESS] != 0;
-    state->status_flags = ram[SMS_STS_SERVO_STATUS - SERVO_STATUS_START_ADDRESS];
-    state->current = decode_status_word(ram, SMS_STS_PRESENT_CURRENT_L,
-                                        SMS_STS_CURRENT_SIGN_BIT);
+    state->torque_enabled = fsts_reg_u8(ram, FSTS_RAM_START, FSTS_REG_TORQUE_ENABLE) != 0;
+    state->position = fsts_reg_present_position(ram, FSTS_RAM_START);
+    state->speed = fsts_reg_present_speed(ram, FSTS_RAM_START);
+    state->load = fsts_reg_present_load(ram, FSTS_RAM_START);
+    state->voltage = fsts_reg_u8(ram, FSTS_RAM_START, FSTS_REG_PRESENT_VOLTAGE);
+    state->temperature = fsts_reg_u8(ram, FSTS_RAM_START, FSTS_REG_PRESENT_TEMPERATURE);
+    state->moving = fsts_reg_u8(ram, FSTS_RAM_START, FSTS_REG_MOVING) != 0;
+    state->status_flags = fsts_reg_u8(ram, FSTS_RAM_START, FSTS_REG_STATUS);
+    state->current = fsts_reg_present_current(ram, FSTS_RAM_START);
 }
 
 static uint32_t next_telemetry_interval_ms(void)
@@ -395,28 +385,31 @@ static void poll_telemetry(void)
         detected_servos[i].telemetry_valid = false;
     }
 
-    const int received_length = bus.syncReadPacketTx(
-        servo_ids.data(), static_cast<uint8_t>(detected_servo_count),
-        SERVO_STATUS_START_ADDRESS, SERVO_STATUS_READ_LENGTH, configured_baud_rate);
-    if (received_length <= 0) {
+    // Only used here, under bus_mutex; too large for the telemetry task stack
+    static uint8_t responses[MAX_SERVOS * SERVO_STATUS_READ_LENGTH];
+    static esp_err_t results[MAX_SERVOS];
+    const esp_err_t err = fsts_sync_read(bus, SERVO_STATUS_START_ADDRESS, SERVO_STATUS_READ_LENGTH,
+                                         servo_ids.data(), detected_servo_count, responses, results,
+                                         nullptr);
+    if (err != ESP_OK && err != ESP_FAIL) {
         xSemaphoreGive(bus_mutex);
         return;
     }
 
-    uint8_t response[SERVO_STATUS_READ_LENGTH];
     for (size_t i = 0; i < detected_servo_count; i++) {
         ServoState &state = detected_servos[i];
         if (!state.mode_valid) {
             uint8_t mode = 0;
-            if (bus.Read(state.id, SMS_STS_MODE, &mode, sizeof(mode)) == sizeof(mode)) {
+            if (fsts_read_u8(bus, state.id, FSTS_REG_MODE, &mode) == ESP_OK) {
                 state.mode = mode;
                 state.mode_valid = true;
             }
         }
-        if (bus.syncReadPacketRx(state.id, response) != SERVO_STATUS_READ_LENGTH) {
+        if (results[i] != ESP_OK) {
             continue;
         }
 
+        const uint8_t *response = &responses[i * SERVO_STATUS_READ_LENGTH];
         for (size_t reg = 0; reg < RAM_REGISTER_COUNT; reg++) {
             state.ram_registers[reg] = response[reg];
         }
@@ -523,9 +516,9 @@ static void telemetry_task(void *)
 /* --------------------------------------------------------------------------------
  * Passthrough sniffing
  *
- * Each forwarding task decodes its direction into packets (SCSPacketDecoder)
+ * Each forwarding task decodes its direction into packets (fsts_decoder_t)
  * and queues them. The telemetry task pairs requests with replies in arrival
- * order (SCSReplyMatcher) and applies register reads to the servo states.
+ * order (fsts_reply_matcher_t) and applies register reads to the servo states.
  * -------------------------------------------------------------------------------- */
 
 enum class SniffSource : uint8_t {
@@ -546,7 +539,7 @@ struct SniffPacket {
     uint16_t skipped;
     uint32_t at_ms;
     uint64_t at_us;  // Estimated time the last byte arrived
-    SCSPacket packet;
+    fsts_packet_t packet;
 };
 
 // Packets that did not fit in the sniff queue, reported in the packet log.
@@ -558,19 +551,19 @@ struct SniffFieldRange {
 };
 
 static constexpr SniffFieldRange SNIFFED_FIELD_RANGES[SNIFFED_FIELD_COUNT] {
-    {SMS_STS_TORQUE_ENABLE, 1},
-    {SMS_STS_PRESENT_POSITION_L, 2},
-    {SMS_STS_PRESENT_SPEED_L, 2},
-    {SMS_STS_PRESENT_LOAD_L, 2},
-    {SMS_STS_PRESENT_VOLTAGE, 1},
-    {SMS_STS_PRESENT_TEMPERATURE, 1},
-    {SMS_STS_MOVING, 1},
-    {SMS_STS_PRESENT_CURRENT_L, 2},
-    {SMS_STS_SERVO_STATUS, 1},
+    {FSTS_REG_TORQUE_ENABLE, 1},
+    {FSTS_REG_PRESENT_POSITION, 2},
+    {FSTS_REG_PRESENT_SPEED, 2},
+    {FSTS_REG_PRESENT_LOAD, 2},
+    {FSTS_REG_PRESENT_VOLTAGE, 1},
+    {FSTS_REG_PRESENT_TEMPERATURE, 1},
+    {FSTS_REG_MOVING, 1},
+    {FSTS_REG_PRESENT_CURRENT, 2},
+    {FSTS_REG_STATUS, 1},
 };
 
 // Only used by the telemetry task, which consumes the sniff queue in order.
-static SCSReplyMatcher sniff_matcher;
+static fsts_reply_matcher_t sniff_matcher;
 
 static void queue_sniff_item(const SniffPacket &item)
 {
@@ -582,10 +575,12 @@ static void queue_sniff_item(const SniffPacket &item)
 
 /* One direction of sniffed traffic: the decoder plus when its bytes were last read. */
 struct SniffStream {
-    SCSPacketDecoder decoder;
+    fsts_decoder_t decoder;
     SniffSource source;
     uint64_t last_read_us = 0;
     uint64_t at_us = 0;  // Time of the byte being decoded, for emitted packets
+
+    SniffStream() { fsts_decoder_reset(&decoder); }
 };
 
 /* A frame is sent without pauses, so a frame still open after the line was idle
@@ -595,33 +590,33 @@ static uint64_t sniff_idle_gap_us(void)
     return std::max<uint64_t>(5000, 30ULL * 10'000'000ULL / configured_baud_rate);
 }
 
-static void emit_sniffed_packet(void *context, SCSDecodeResult result, const SCSPacket &packet)
+static void emit_sniffed_packet(void *context, fsts_decode_result_t result, const fsts_packet_t *packet)
 {
     auto *stream = static_cast<SniffStream *>(context);
     SniffPacket item;
     item.source = stream->source;
     item.at_us = stream->at_us;
     item.at_ms = static_cast<uint32_t>(item.at_us / 1000);
-    const uint32_t skipped = stream->decoder.takeSkippedBytes();
+    const uint32_t skipped = fsts_decoder_take_skipped(&stream->decoder);
     if (skipped > 0) {
         item.kind = SniffKind::Noise;
         item.skipped = static_cast<uint16_t>(std::min<uint32_t>(skipped, UINT16_MAX));
         queue_sniff_item(item);
     }
-    item.kind = result == SCSDecodeResult::Packet ? SniffKind::Packet : SniffKind::BadChecksum;
+    item.kind = result == FSTS_DECODE_PACKET ? SniffKind::Packet : SniffKind::BadChecksum;
     item.skipped = 0;
-    item.packet = packet;
+    item.packet = *packet;
     queue_sniff_item(item);
 }
 
 static void abandon_sniff_frame(SniffStream *stream)
 {
-    if (!stream->decoder.inFrame()) {
+    if (!fsts_decoder_in_frame(&stream->decoder)) {
         return;
     }
     stream->at_us = stream->last_read_us;
-    stream->decoder.abandon(emit_sniffed_packet, stream);
-    const uint32_t skipped = stream->decoder.takeSkippedBytes();
+    fsts_decoder_abandon(&stream->decoder, emit_sniffed_packet, stream);
+    const uint32_t skipped = fsts_decoder_take_skipped(&stream->decoder);
     if (skipped > 0) {
         SniffPacket noise;
         noise.source = stream->source;
@@ -645,7 +640,7 @@ static void feed_sniff_decoder(SniffStream *stream, const uint8_t *bytes, int co
     }
     for (int i = 0; i < count; i++) {
         stream->at_us = read_at_us - (static_cast<uint64_t>(count - 1 - i) * byte_ns) / 1000;
-        stream->decoder.push(bytes[i], emit_sniffed_packet, stream);
+        fsts_decoder_push(&stream->decoder, bytes[i], emit_sniffed_packet, stream);
     }
     stream->last_read_us = read_at_us;
 }
@@ -701,36 +696,36 @@ static void apply_sniffed_registers_locked(ServoState *state, uint8_t address,
     if (telemetry_changed) {
         decode_ram_registers(state);
     }
-    if (covers(SMS_STS_MODEL_L, 2)) {
-        state->model_l = values[SMS_STS_MODEL_L - address];
-        state->model_h = values[SMS_STS_MODEL_L + 1 - address];
+    if (covers(FSTS_REG_MODEL_L, 2)) {
+        state->model_l = fsts_reg_u8(values, address, FSTS_REG_MODEL_L);
+        state->model_h = fsts_reg_u8(values, address, FSTS_REG_MODEL_H);
         state->model_valid = true;
     }
-    if (covers(SMS_STS_MODE, 1)) {
-        state->mode = values[SMS_STS_MODE - address];
+    if (covers(FSTS_REG_MODE, 1)) {
+        state->mode = fsts_reg_u8(values, address, FSTS_REG_MODE);
         state->mode_valid = true;
     }
 }
 
 static void handle_sniffed_reply(const SniffPacket &item)
 {
-    SCSReplyMatch match;
-    if (!sniff_matcher.onReply(item.packet, item.at_ms, &match)) {
+    fsts_reply_match_t match;
+    if (!fsts_reply_matcher_on_reply(&sniff_matcher, &item.packet, item.at_ms, &match)) {
         return;
     }
 
     xSemaphoreTake(bus_mutex, portMAX_DELAY);
     if (bus_claimed) {
-        ServoState *state = find_or_add_sniffed_servo_locked(match.ID);
+        ServoState *state = find_or_add_sniffed_servo_locked(match.id);
         if (state) {
             state->sniffed_seen_at_ms = item.at_ms;
-            if (match.HasRegisters) {
-                apply_sniffed_registers_locked(state, match.Address, match.Data, match.Length,
+            if (match.has_registers) {
+                apply_sniffed_registers_locked(state, match.address, match.data, match.length,
                                                item.at_ms);
             }
             // Every reply carries the servo status bits in its error byte.
-            state->status_flags = item.packet.Code;
-            state->ram_registers[SMS_STS_SERVO_STATUS - RAM_REGISTER_START_ADDRESS] = item.packet.Code;
+            state->status_flags = item.packet.code;
+            state->ram_registers[FSTS_REG_STATUS - RAM_REGISTER_START_ADDRESS] = item.packet.code;
             state->sniffed_fields |= static_cast<uint16_t>(1U << SNIFFED_STATUS);
             state->sniffed_field_at_ms[SNIFFED_STATUS] = item.at_ms;
         }
@@ -754,7 +749,7 @@ static struct {
     packet_log::Source source;
     uint64_t at_us;
     uint8_t count;
-    uint8_t ids[SCSPacket::MAX_PARAMS];
+    uint8_t ids[FSTS_PACKET_MAX_PARAMS];
 } awaited_replies = {};
 
 /* Last request on a shared line, to recognise the status reply to WRITE-type
@@ -767,11 +762,17 @@ static struct {
     uint64_t at_us;
 } last_bus_request = {};
 
+/* Instructions that other controllers may send but this firmware never does. */
+static constexpr uint8_t INST_RECOVERY = 0x06;  // Factory reset of the control table
+static constexpr uint8_t INST_RESET = 0x0A;
+static constexpr uint8_t INST_CAL = 0x0B;
+
 static bool is_instruction(uint8_t code)
 {
     switch (code) {
-    case INST_PING: case INST_READ: case INST_WRITE: case INST_REG_WRITE: case INST_REG_ACTION:
-    case INST_RECOVERY: case INST_RESET: case INST_CAL: case INST_SYNC_READ: case INST_SYNC_WRITE:
+    case FSTS_INST_PING: case FSTS_INST_READ: case FSTS_INST_WRITE: case FSTS_INST_REG_WRITE:
+    case FSTS_INST_ACTION: case INST_RECOVERY: case INST_RESET: case INST_CAL:
+    case FSTS_INST_SYNC_READ: case FSTS_INST_SYNC_WRITE:
         return true;
     default:
         return false;
@@ -780,22 +781,22 @@ static bool is_instruction(uint8_t code)
 
 static bool is_status_reply(const SniffPacket &item)
 {
-    const SCSPacket &packet = item.packet;
+    const fsts_packet_t &packet = item.packet;
     if (item.source != SniffSource::Bus || !last_bus_request.valid || last_bus_request.answered ||
-        last_bus_request.id == SERVO_BROADCAST_ID || packet.ID != last_bus_request.id ||
-        packet.ParamCount != 0 || item.at_us - last_bus_request.at_us > SNOOP_REPLY_WINDOW_MS * 1000ULL) {
+        last_bus_request.id == SERVO_BROADCAST_ID || packet.id != last_bus_request.id ||
+        packet.param_count != 0 || item.at_us - last_bus_request.at_us > SNOOP_REPLY_WINDOW_MS * 1000ULL) {
         return false;
     }
     switch (last_bus_request.instruction) {
-    case INST_WRITE: case INST_REG_WRITE: case INST_REG_ACTION: case INST_RECOVERY: case INST_RESET:
-    case INST_CAL:
+    case FSTS_INST_WRITE: case FSTS_INST_REG_WRITE: case FSTS_INST_ACTION: case INST_RECOVERY:
+    case INST_RESET: case INST_CAL:
         break;
     default:
         return false;
     }
     // A status byte can equal an instruction code; a resend comes later than a reply would.
-    return !(is_instruction(packet.Code) &&
-             item.at_us - last_bus_request.at_us >= SCSReplyMatcher::RETRY_MIN_GAP_MS * 1000ULL);
+    return !(is_instruction(packet.code) &&
+             item.at_us - last_bus_request.at_us >= FSTS_RETRY_MIN_GAP_MS * 1000ULL);
 }
 
 static void log_missing_replies(uint64_t now_us, bool force)
@@ -816,35 +817,35 @@ static void log_missing_replies(uint64_t now_us, bool force)
 static void log_sniffed_request(const SniffPacket &item)
 {
     log_missing_replies(item.at_us, true);
-    const SCSPacket &packet = item.packet;
-    last_bus_request = {true, false, packet.ID, packet.Code, item.at_us};
-    packet_log::add(packet_log::Kind::Request, log_source(item.source), item.at_us, packet.ID,
-                    packet.Code, 0, &packet);
+    const fsts_packet_t &packet = item.packet;
+    last_bus_request = {true, false, packet.id, packet.code, item.at_us};
+    packet_log::add(packet_log::Kind::Request, log_source(item.source), item.at_us, packet.id,
+                    packet.code, 0, &packet);
 
     awaited_replies.count = 0;
-    if ((packet.Code == INST_PING || packet.Code == INST_READ) && packet.ID != SERVO_BROADCAST_ID) {
-        awaited_replies.ids[awaited_replies.count++] = packet.ID;
-    } else if (packet.Code == INST_SYNC_READ && packet.ParamCount > 2 && !packet.Truncated) {
-        awaited_replies.count = packet.ParamCount - 2;
-        memcpy(awaited_replies.ids, packet.Params + 2, awaited_replies.count);
+    if ((packet.code == FSTS_INST_PING || packet.code == FSTS_INST_READ) && packet.id != SERVO_BROADCAST_ID) {
+        awaited_replies.ids[awaited_replies.count++] = packet.id;
+    } else if (packet.code == FSTS_INST_SYNC_READ && packet.param_count > 2 && !packet.truncated) {
+        awaited_replies.count = packet.param_count - 2;
+        memcpy(awaited_replies.ids, packet.params + 2, awaited_replies.count);
     }
     awaited_replies.active = awaited_replies.count > 0;
-    awaited_replies.instruction = packet.Code;
+    awaited_replies.instruction = packet.code;
     awaited_replies.source = log_source(item.source);
     awaited_replies.at_us = item.at_us;
 }
 
 static void log_sniffed_reply(const SniffPacket &item)
 {
-    const SCSPacket &packet = item.packet;
+    const fsts_packet_t &packet = item.packet;
     last_bus_request.answered = true;
-    packet_log::add(packet_log::Kind::Reply, log_source(item.source), item.at_us, packet.ID,
-                    packet.Code, 0, &packet);
+    packet_log::add(packet_log::Kind::Reply, log_source(item.source), item.at_us, packet.id,
+                    packet.code, 0, &packet);
     if (!awaited_replies.active) {
         return;
     }
     for (uint8_t i = 0; i < awaited_replies.count; i++) {
-        if (awaited_replies.ids[i] == packet.ID) {
+        if (awaited_replies.ids[i] == packet.id) {
             awaited_replies.ids[i] = awaited_replies.ids[--awaited_replies.count];
             break;
         }
@@ -864,7 +865,7 @@ static void log_sniff_item(const SniffPacket &item)
                         item.skipped, nullptr);
     } else if (item.kind == SniffKind::BadChecksum) {
         packet_log::add(packet_log::Kind::BadChecksum, log_source(item.source), item.at_us,
-                        item.packet.ID, item.packet.Code, item.packet.Checksum, &item.packet);
+                        item.packet.id, item.packet.code, item.packet.checksum, &item.packet);
     }
 }
 
@@ -886,14 +887,15 @@ static void process_sniffed_packets(uint32_t duration_ms)
         }
         const bool is_reply = item.source == SniffSource::Servo ||
             (item.source == SniffSource::Bus &&
-             (sniff_matcher.isExpectedReply(item.packet, item.at_ms, SNOOP_REPLY_WINDOW_MS) ||
+             (fsts_reply_matcher_is_expected_reply(&sniff_matcher, &item.packet, item.at_ms,
+                                                   SNOOP_REPLY_WINDOW_MS) ||
               is_status_reply(item)));
         if (is_reply) {
             log_sniffed_reply(item);
             handle_sniffed_reply(item);
         } else {
             log_sniffed_request(item);
-            sniff_matcher.onRequest(item.packet, item.at_ms);
+            fsts_reply_matcher_on_request(&sniff_matcher, &item.packet, item.at_ms);
         }
     }
     log_missing_replies(static_cast<uint64_t>(esp_timer_get_time()), false);
@@ -1012,17 +1014,20 @@ static esp_err_t stop_passthrough_tasks(void)
 static esp_err_t read_eeprom_registers_locked(uint8_t servo_id,
                                                EepromRegisterArray *registers)
 {
-    uint8_t addresses[SMS_STS_EPROM_REGISTER_COUNT] = {};
-    uint8_t values[SMS_STS_EPROM_REGISTER_COUNT] = {};
-    if (bus.ReadEprom(servo_id, addresses, values) != SMS_STS_EPROM_REGISTER_COUNT) {
-        ESP_LOGW(TAG, "EEPROM register read failed for servo %u (protocol error %u)",
-                 static_cast<unsigned>(servo_id),
-                 static_cast<unsigned>(bus.getLastError()));
+    uint8_t values[FSTS_EEPROM_SIZE] = {};
+    const esp_err_t err = fsts_read(bus, servo_id, FSTS_EEPROM_START, values, sizeof(values), nullptr);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "EEPROM register read failed for servo %u: %s",
+                 static_cast<unsigned>(servo_id), esp_err_to_name(err));
         return ESP_FAIL;
     }
 
-    for (size_t i = 0; i < SMS_STS_EPROM_REGISTER_COUNT; i++) {
-        (*registers)[i] = {addresses[i], values[i]};
+    // Address 2 is reserved and left out of the register list
+    size_t index = 0;
+    for (uint8_t address = FSTS_EEPROM_START; address < FSTS_EEPROM_START + FSTS_EEPROM_SIZE; address++) {
+        if (address != 2) {
+            (*registers)[index++] = {address, values[address - FSTS_EEPROM_START]};
+        }
     }
     return ESP_OK;
 }
@@ -1127,12 +1132,13 @@ esp_err_t init(bool start_claimed)
     sniff_queue = xQueueCreate(SNIFF_QUEUE_LENGTH, sizeof(SniffPacket));
     ESP_RETURN_ON_FALSE(sniff_queue, ESP_ERR_NO_MEM, TAG, "Failed to create sniff queue");
 
-    bus.attach(board::SERVO_UART_PORT);
-    bus.syncReadRxBuff = nullptr;
-    bus.syncReadBegin(static_cast<uint8_t>(MAX_SERVOS),
-                      SERVO_STATUS_READ_LENGTH, telemetry_idle_interval_ms);
-    ESP_RETURN_ON_FALSE(bus.syncReadRxBuff, ESP_ERR_NO_MEM, TAG,
-                        "Failed to allocate servo sync-read buffer");
+    // The driver installed above keeps a TX buffer for passthrough forwarding
+    fsts_bus_config_t bus_config = FSTS_BUS_DEFAULT_CONFIG(board::SERVO_UART_PORT, board::SERVO_TX_PIN,
+                                                           board::SERVO_RX_PIN);
+    bus_config.baud_rate = configured_baud_rate;
+    bus_config.install_driver = false;
+    bus_config.rx_buffer_size = SERVO_UART_RX_BUFFER_SIZE;
+    ESP_RETURN_ON_ERROR(fsts_bus_new(&bus_config, &bus), TAG, "Servo bus init failed");
     // Must be set before the telemetry task starts so the boot scan never runs.
     bus_claimed = start_claimed;
     if (xTaskCreate(telemetry_task, "servo_telemetry", TELEMETRY_TASK_STACK_SIZE,
@@ -1174,11 +1180,11 @@ esp_err_t set_baud_rate(uint32_t baud_rate)
         return ESP_ERR_NOT_ALLOWED;
     }
     const uint32_t old_baud_rate = configured_baud_rate;
-    esp_err_t err = uart_set_baudrate(board::SERVO_UART_PORT, baud_rate);
+    esp_err_t err = fsts_bus_set_baud_rate(bus, baud_rate);
     if (err == ESP_OK) {
         err = save_baud_rate(baud_rate);
         if (err != ESP_OK) {
-            const esp_err_t restore_err = uart_set_baudrate(board::SERVO_UART_PORT, old_baud_rate);
+            const esp_err_t restore_err = fsts_bus_set_baud_rate(bus, old_baud_rate);
             if (restore_err != ESP_OK) {
                 ESP_LOGE(TAG, "Failed to restore servo UART baud rate: %s", esp_err_to_name(restore_err));
             }
@@ -1211,11 +1217,11 @@ esp_err_t reset_baud_rate(void)
         return ESP_ERR_NOT_ALLOWED;
     }
     const uint32_t old_baud_rate = configured_baud_rate;
-    esp_err_t err = uart_set_baudrate(board::SERVO_UART_PORT, CONFIG_SERVO_BAUD_RATE);
+    esp_err_t err = fsts_bus_set_baud_rate(bus, CONFIG_SERVO_BAUD_RATE);
     if (err == ESP_OK) {
         err = clear_saved_baud_rate();
         if (err != ESP_OK) {
-            const esp_err_t restore_err = uart_set_baudrate(board::SERVO_UART_PORT, old_baud_rate);
+            const esp_err_t restore_err = fsts_bus_set_baud_rate(bus, old_baud_rate);
             if (restore_err != ESP_OK) {
                 ESP_LOGE(TAG, "Failed to restore servo UART baud rate: %s", esp_err_to_name(restore_err));
             }
@@ -1333,7 +1339,7 @@ esp_err_t scan(uint8_t first_id, uint8_t last_id)
     detected_servo_count = 0;
     size_t found_count = 0;
     for (int id = first_id; id <= last_id; id++) {
-        if (bus.Ping(id) != id) {
+        if (fsts_ping(bus, static_cast<uint8_t>(id), nullptr) != ESP_OK) {
             continue;
         }
 
@@ -1345,13 +1351,13 @@ esp_err_t scan(uint8_t first_id, uint8_t last_id)
         ServoState result{};
         result.id = static_cast<uint8_t>(id);
         uint8_t model[2];
-        if (bus.Read(id, SMS_STS_MODEL_L, model, sizeof(model)) == sizeof(model)) {
+        if (fsts_read(bus, result.id, FSTS_REG_MODEL_L, model, sizeof(model), nullptr) == ESP_OK) {
             result.model_l = model[0];
             result.model_h = model[1];
             result.model_valid = true;
         }
         uint8_t mode = 0;
-        if (bus.Read(result.id, SMS_STS_MODE, &mode, sizeof(mode)) == sizeof(mode)) {
+        if (fsts_read_u8(bus, result.id, FSTS_REG_MODE, &mode) == ESP_OK) {
             result.mode = mode;
             result.mode_valid = true;
         }
@@ -1406,7 +1412,7 @@ esp_err_t set_torque_enabled(uint8_t servo_id, bool enabled)
         return ESP_ERR_NOT_FOUND;
     }
 
-    if (bus.EnableTorque(servo_id, enabled ? 1 : 0) != 1) {
+    if (fsts_set_torque(bus, servo_id, enabled) != ESP_OK) {
         xSemaphoreGive(bus_mutex);
         return ESP_FAIL;
     }
@@ -1428,7 +1434,7 @@ esp_err_t disable_all_torque(void)
         return ESP_ERR_NOT_ALLOWED;
     }
     // Servos never answer the broadcast ID, so the write cannot be acknowledged.
-    bus.EnableTorque(SERVO_BROADCAST_ID, 0);
+    fsts_set_torque(bus, SERVO_BROADCAST_ID, false);
     for (size_t i = 0; i < detected_servo_count; i++) {
         detected_servos[i].torque_enabled = false;
     }
@@ -1472,7 +1478,7 @@ esp_err_t write_position(uint8_t servo_id, uint16_t position, uint16_t speed,
     }
 
     uint8_t mode = 0;
-    if (bus.Read(servo_id, SMS_STS_MODE, &mode, sizeof(mode)) != sizeof(mode)) {
+    if (fsts_read_u8(bus, servo_id, FSTS_REG_MODE, &mode) != ESP_OK) {
         xSemaphoreGive(bus_mutex);
         return ESP_FAIL;
     }
@@ -1481,10 +1487,10 @@ esp_err_t write_position(uint8_t servo_id, uint16_t position, uint16_t speed,
         return ESP_ERR_INVALID_STATE;
     }
 
-    const int result = bus.WritePosEx(
-        servo_id, static_cast<int16_t>(position), speed, acceleration);
+    const esp_err_t result = fsts_set_goal_position(
+        bus, servo_id, static_cast<int16_t>(position), speed, acceleration);
     xSemaphoreGive(bus_mutex);
-    if (result != 1) {
+    if (result != ESP_OK) {
         return ESP_FAIL;
     }
 
@@ -1519,7 +1525,7 @@ esp_err_t write_motor_speed(uint8_t servo_id, int16_t speed)
     }
 
     uint8_t mode = 0;
-    if (bus.Read(servo_id, SMS_STS_MODE, &mode, sizeof(mode)) != sizeof(mode)) {
+    if (fsts_read_u8(bus, servo_id, FSTS_REG_MODE, &mode) != ESP_OK) {
         xSemaphoreGive(bus_mutex);
         return ESP_FAIL;
     }
@@ -1536,18 +1542,10 @@ esp_err_t write_motor_speed(uint8_t servo_id, int16_t speed)
         return ESP_ERR_INVALID_ARG;
     }
 
-    int result = 0;
-    if (mode == 1) {
-        result = bus.WriteSpe(servo_id, speed);
-    } else {
-        uint16_t goal_time = static_cast<uint16_t>(magnitude);
-        if (speed < 0) {
-            goal_time |= static_cast<uint16_t>(1U << 15);
-        }
-        result = bus.writeWord(servo_id, SMS_STS_GOAL_TIME_L, goal_time);
-    }
+    const esp_err_t result = mode == FSTS_MODE_SPEED ? fsts_set_goal_speed(bus, servo_id, speed, 0)
+                                                     : fsts_set_goal_pwm(bus, servo_id, speed);
     xSemaphoreGive(bus_mutex);
-    if (result != 1) {
+    if (result != ESP_OK) {
         return ESP_FAIL;
     }
 
@@ -1587,7 +1585,7 @@ esp_err_t write_step(uint8_t servo_id, int16_t step_count, uint16_t speed,
     }
 
     uint8_t mode = 0;
-    if (bus.Read(servo_id, SMS_STS_MODE, &mode, sizeof(mode)) != sizeof(mode)) {
+    if (fsts_read_u8(bus, servo_id, FSTS_REG_MODE, &mode) != ESP_OK) {
         xSemaphoreGive(bus_mutex);
         return ESP_FAIL;
     }
@@ -1597,8 +1595,8 @@ esp_err_t write_step(uint8_t servo_id, int16_t step_count, uint16_t speed,
     }
 
     uint8_t angle_limits[4] = {};
-    if (bus.Read(servo_id, SMS_STS_MIN_ANGLE_LIMIT_L, angle_limits,
-                 sizeof(angle_limits)) != static_cast<int>(sizeof(angle_limits))) {
+    if (fsts_read(bus, servo_id, FSTS_REG_MIN_ANGLE_LIMIT, angle_limits, sizeof(angle_limits),
+                  nullptr) != ESP_OK) {
         xSemaphoreGive(bus_mutex);
         return ESP_FAIL;
     }
@@ -1608,10 +1606,9 @@ esp_err_t write_step(uint8_t servo_id, int16_t step_count, uint16_t speed,
         return ESP_ERR_INVALID_STATE;
     }
 
-    const int result =
-        bus.WritePosEx(servo_id, step_count, speed, acceleration);
+    const esp_err_t result = fsts_set_goal_position(bus, servo_id, step_count, speed, acceleration);
     xSemaphoreGive(bus_mutex);
-    if (result != 1) {
+    if (result != ESP_OK) {
         return ESP_FAIL;
     }
 
@@ -1708,15 +1705,15 @@ esp_err_t update_configuration(uint8_t servo_id,
     uint16_t current_position_offset = 0;
     uint8_t current_mode = 0;
     const bool configuration_found =
-        get_eeprom_register_value(current_registers, SMS_STS_ID, &current_id) &&
-        get_eeprom_register_word(current_registers, SMS_STS_MIN_ANGLE_LIMIT_L, &current_min_angle) &&
-        get_eeprom_register_word(current_registers, SMS_STS_MAX_ANGLE_LIMIT_L, &current_max_angle) &&
-        get_eeprom_register_word(current_registers, SMS_STS_MAX_TORQUE_L, &current_max_torque) &&
-        get_eeprom_register_value(current_registers, SMS_STS_P_COEF, &current_p) &&
-        get_eeprom_register_value(current_registers, SMS_STS_D_COEF, &current_d) &&
-        get_eeprom_register_value(current_registers, SMS_STS_I_COEF, &current_i) &&
-        get_eeprom_register_word(current_registers, SMS_STS_OFS_L, &current_position_offset) &&
-        get_eeprom_register_value(current_registers, SMS_STS_MODE, &current_mode);
+        get_eeprom_register_value(current_registers, FSTS_REG_ID, &current_id) &&
+        get_eeprom_register_word(current_registers, FSTS_REG_MIN_ANGLE_LIMIT, &current_min_angle) &&
+        get_eeprom_register_word(current_registers, FSTS_REG_MAX_ANGLE_LIMIT, &current_max_angle) &&
+        get_eeprom_register_word(current_registers, FSTS_REG_MAX_TORQUE, &current_max_torque) &&
+        get_eeprom_register_value(current_registers, FSTS_REG_P_COEF, &current_p) &&
+        get_eeprom_register_value(current_registers, FSTS_REG_D_COEF, &current_d) &&
+        get_eeprom_register_value(current_registers, FSTS_REG_I_COEF, &current_i) &&
+        get_eeprom_register_word(current_registers, FSTS_REG_POSITION_OFFSET, &current_position_offset) &&
+        get_eeprom_register_value(current_registers, FSTS_REG_MODE, &current_mode);
     if (!configuration_found || current_id != servo_id) {
         xSemaphoreGive(bus_mutex);
         return ESP_ERR_INVALID_STATE;
@@ -1756,8 +1753,8 @@ esp_err_t update_configuration(uint8_t servo_id,
 
     uint8_t torque_value = 0;
     uint8_t moving_value = 0;
-    if (bus.Read(servo_id, SMS_STS_TORQUE_ENABLE, &torque_value, 1) != 1 ||
-        bus.Read(servo_id, SMS_STS_MOVING, &moving_value, 1) != 1) {
+    if (fsts_read_u8(bus, servo_id, FSTS_REG_TORQUE_ENABLE, &torque_value) != ESP_OK ||
+        fsts_read_u8(bus, servo_id, FSTS_REG_MOVING, &moving_value) != ESP_OK) {
         xSemaphoreGive(bus_mutex);
         return ESP_FAIL;
     }
@@ -1772,7 +1769,7 @@ esp_err_t update_configuration(uint8_t servo_id,
     esp_err_t operation_err = ESP_OK;
     detected_servos[servo_index].mode_valid = false;
     if (!torque_disabled) {
-        if (bus.EnableTorque(active_id, 0) == 1) {
+        if (fsts_set_torque(bus, active_id, false) == ESP_OK) {
             torque_disabled = true;
         } else {
             operation_err = ESP_FAIL;
@@ -1780,14 +1777,14 @@ esp_err_t update_configuration(uint8_t servo_id,
     }
     if (operation_err == ESP_OK) {
         eeprom_may_be_unlocked = true;
-        if (bus.UnlockEpromVerified(active_id) != 1) {
+        if (fsts_eeprom_unlock(bus, active_id) != ESP_OK) {
             operation_err = ESP_FAIL;
         }
     }
 
     const auto write_byte = [&](uint8_t address, uint8_t value, bool changed) {
         if (operation_err != ESP_OK || !changed) return;
-        if (bus.writeByteVerified(active_id, address, value) != 1) {
+        if (fsts_write_u8(bus, active_id, address, value) != ESP_OK) {
             operation_err = ESP_FAIL;
             return;
         }
@@ -1796,7 +1793,7 @@ esp_err_t update_configuration(uint8_t servo_id,
     };
     const auto write_word = [&](uint8_t address, uint16_t value, bool changed) {
         if (operation_err != ESP_OK || !changed) return;
-        if (bus.writeWordVerified(active_id, address, value) != 1) {
+        if (fsts_write_u16(bus, active_id, address, value) != ESP_OK) {
             operation_err = ESP_FAIL;
             return;
         }
@@ -1804,16 +1801,16 @@ esp_err_t update_configuration(uint8_t servo_id,
         result->changed_field_count++;
     };
 
-    write_word(SMS_STS_MIN_ANGLE_LIMIT_L, next_min_angle, min_angle_changed);
-    write_word(SMS_STS_MAX_ANGLE_LIMIT_L, next_max_angle, max_angle_changed);
-    write_word(SMS_STS_MAX_TORQUE_L, update.max_torque, max_torque_changed);
-    write_byte(SMS_STS_P_COEF, update.p_coefficient, p_changed);
-    write_byte(SMS_STS_D_COEF, update.d_coefficient, d_changed);
-    write_byte(SMS_STS_I_COEF, update.i_coefficient, i_changed);
-    write_word(SMS_STS_OFS_L, update.position_offset, position_offset_changed);
-    write_byte(SMS_STS_MODE, next_mode, mode_changed);
+    write_word(FSTS_REG_MIN_ANGLE_LIMIT, next_min_angle, min_angle_changed);
+    write_word(FSTS_REG_MAX_ANGLE_LIMIT, next_max_angle, max_angle_changed);
+    write_word(FSTS_REG_MAX_TORQUE, update.max_torque, max_torque_changed);
+    write_byte(FSTS_REG_P_COEF, update.p_coefficient, p_changed);
+    write_byte(FSTS_REG_D_COEF, update.d_coefficient, d_changed);
+    write_byte(FSTS_REG_I_COEF, update.i_coefficient, i_changed);
+    write_word(FSTS_REG_POSITION_OFFSET, update.position_offset, position_offset_changed);
+    write_byte(FSTS_REG_MODE, next_mode, mode_changed);
 
-    if (eeprom_may_be_unlocked && bus.LockEpromVerified(active_id) != 1) {
+    if (eeprom_may_be_unlocked && fsts_eeprom_lock(bus, active_id) != ESP_OK) {
         if (operation_err == ESP_OK) operation_err = ESP_FAIL;
     }
 
@@ -1824,7 +1821,7 @@ esp_err_t update_configuration(uint8_t servo_id,
         err = read_eeprom_registers_locked(active_id, &verified_registers);
         if (err == ESP_OK) {
             result->registers = verified_registers;
-            if (get_eeprom_register_value(verified_registers, SMS_STS_MODE,
+            if (get_eeprom_register_value(verified_registers, FSTS_REG_MODE,
                                           &detected_servos[servo_index].mode)) {
                 detected_servos[servo_index].mode_valid = true;
             } else {
@@ -1847,44 +1844,35 @@ esp_err_t update_configuration(uint8_t servo_id,
 
 enum class SetupPing { None, One, Multiple };
 
-/* Must hold bus_mutex. Every servo answers a broadcast ping; replies either
- * collide (bad checksum) or arrive back to back, so anything beyond one clean
- * reply means more than one servo is connected. */
+/* Must hold bus_mutex. Every servo answers a broadcast ping, so anything
+ * beyond one clean reply means more than one servo is connected. */
 static SetupPing setup_ping_locked(uint32_t baud_rate, SetupServoInfo *info)
 {
-    if (uart_set_baudrate(board::SERVO_UART_PORT, baud_rate) != ESP_OK) {
+    if (fsts_bus_set_baud_rate(bus, baud_rate) != ESP_OK) {
         return SetupPing::None;
     }
-    uart_flush_input(board::SERVO_UART_PORT);
-    for (int attempt = 0; attempt < 2; attempt++) {
-        const int id = bus.Ping(SERVO_BROADCAST_ID);
-        // Allow a second reply (6 bytes) to arrive even at the slowest rate.
-        vTaskDelay(pdMS_TO_TICKS(3));
-        size_t trailing = 0;
-        uart_get_buffered_data_len(board::SERVO_UART_PORT, &trailing);
-        if (trailing > 0 || (id < 0 && bus.getLastError() != ERR_NO_REPLY)) {
-            uart_flush_input(board::SERVO_UART_PORT);
-            return SetupPing::Multiple;
-        }
-        if (id >= 0 && id <= MAX_ID) {
-            *info = {};
-            info->id = static_cast<uint8_t>(id);
-            uint8_t model[2] = {};
-            if (bus.Read(info->id, SMS_STS_MODEL_L, model, sizeof(model)) == sizeof(model)) {
-                info->model_l = model[0];
-                info->model_h = model[1];
-                info->model_valid = true;
-            }
-            return SetupPing::One;
-        }
+    uint8_t id = 0;
+    const esp_err_t err = fsts_ping_broadcast(bus, &id, nullptr);
+    if (err == ESP_ERR_INVALID_STATE) {
+        return SetupPing::Multiple;
     }
-    return SetupPing::None;
+    if (err != ESP_OK) {
+        return SetupPing::None;
+    }
+    *info = {};
+    info->id = id;
+    uint8_t model[2] = {};
+    if (fsts_read(bus, id, FSTS_REG_MODEL_L, model, sizeof(model), nullptr) == ESP_OK) {
+        info->model_l = model[0];
+        info->model_h = model[1];
+        info->model_valid = true;
+    }
+    return SetupPing::One;
 }
 
 static void setup_restore_baud_locked(void)
 {
-    uart_set_baudrate(board::SERVO_UART_PORT, configured_baud_rate);
-    uart_flush_input(board::SERVO_UART_PORT);
+    fsts_bus_set_baud_rate(bus, configured_baud_rate);
     reset_bus_metrics_baseline_locked();
 }
 
@@ -1900,7 +1888,7 @@ esp_err_t setup_find_servo(bool all_baud_rates, SetupServoInfo *info)
     }
     size_t found_count = 0;
     for (size_t code = 0; code < SERVO_EEPROM_BAUD_RATE_COUNT; code++) {
-        const uint32_t rate = SMS_STS_Ex::BaudRateCodes[code];
+        const uint32_t rate = fsts_baud_code_to_rate(static_cast<fsts_baud_t>(code));
         if (!all_baud_rates && rate != configured_baud_rate) {
             continue;
         }
@@ -1947,48 +1935,36 @@ esp_err_t setup_apply(uint8_t id, uint8_t baud_rate_code, uint8_t new_id,
 
     // Re-identify first so a swapped or added servo is never renumbered by mistake.
     SetupServoInfo present{};
-    const SetupPing ping = setup_ping_locked(SMS_STS_Ex::BaudRateCodes[baud_rate_code], &present);
+    const uint32_t old_rate = fsts_baud_code_to_rate(static_cast<fsts_baud_t>(baud_rate_code));
+    const SetupPing ping = setup_ping_locked(old_rate, &present);
     if (ping != SetupPing::One || present.id != id) {
         setup_restore_baud_locked();
         xSemaphoreGive(bus_mutex);
         return ping == SetupPing::Multiple ? ESP_ERR_INVALID_STATE : ESP_ERR_NOT_FOUND;
     }
 
-    esp_err_t err = ESP_OK;
+    // fsts_set_id()/fsts_set_baud() persist the change and wait until the servo answers again
+    esp_err_t err = fsts_set_torque(bus, id, false) == ESP_OK ? ESP_OK : ESP_FAIL;
     uint8_t active_id = id;
-    bool eeprom_unlocked = false;
-    if (bus.EnableTorque(active_id, 0) != 1 || bus.UnlockEpromVerified(active_id) != 1) {
-        err = ESP_FAIL;
-    } else {
-        eeprom_unlocked = true;
-    }
     if (err == ESP_OK && new_id != id) {
-        if (bus.writeByte(active_id, SMS_STS_ID, new_id) == 1 || bus.waitResponsive(new_id) == 1) {
+        if (fsts_set_id(bus, id, new_id) == ESP_OK) {
             active_id = new_id;
         } else {
             err = ESP_FAIL;
         }
     }
-    uint32_t active_rate = SMS_STS_Ex::BaudRateCodes[baud_rate_code];
-    if (err == ESP_OK && new_baud_rate_code != baud_rate_code) {
-        // The servo switches rate right after acknowledging, so the reply may be lost.
-        bus.writeByte(active_id, SMS_STS_BAUD_RATE, new_baud_rate_code);
-        active_rate = SMS_STS_Ex::BaudRateCodes[new_baud_rate_code];
-        uart_set_baudrate(board::SERVO_UART_PORT, active_rate);
-        uart_flush_input(board::SERVO_UART_PORT);
-        if (bus.waitResponsive(active_id) != 1) {
-            err = ESP_FAIL;
-        }
-    }
-    if (eeprom_unlocked && bus.LockEpromVerified(active_id) != 1 && err == ESP_OK) {
+    if (err == ESP_OK && new_baud_rate_code != baud_rate_code &&
+        fsts_set_baud(bus, active_id, static_cast<fsts_baud_t>(new_baud_rate_code)) != ESP_OK) {
         err = ESP_FAIL;
     }
 
     if (err == ESP_OK) {
         uint8_t id_value = 0;
         uint8_t baud_value = 0;
-        if (bus.Read(active_id, SMS_STS_ID, &id_value, 1) != 1 ||
-            bus.Read(active_id, SMS_STS_BAUD_RATE, &baud_value, 1) != 1 ||
+        if (fsts_bus_set_baud_rate(bus, fsts_baud_code_to_rate(static_cast<fsts_baud_t>(new_baud_rate_code))) !=
+                ESP_OK ||
+            fsts_read_u8(bus, active_id, FSTS_REG_ID, &id_value) != ESP_OK ||
+            fsts_read_u8(bus, active_id, FSTS_REG_BAUD_RATE, &baud_value) != ESP_OK ||
             id_value != new_id || baud_value != new_baud_rate_code) {
             err = ESP_ERR_INVALID_RESPONSE;
         }
@@ -2052,7 +2028,7 @@ esp_err_t claim_bus(uint32_t *baud_rate)
         state.sniffed_field_at_ms = {};
     }
     xQueueReset(sniff_queue);
-    sniff_matcher.reset();
+    fsts_reply_matcher_reset(&sniff_matcher);
     awaited_replies.active = false;
     last_bus_request = {};
     sniff_dropped_count.store(0, std::memory_order_relaxed);
